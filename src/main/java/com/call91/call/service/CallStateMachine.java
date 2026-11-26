@@ -1,0 +1,191 @@
+package com.call91.call.service;
+
+import com.call91.call.domain.*;
+import com.call91.call.repository.CallEventRepository;
+import com.call91.call.repository.HospitalCallRepository;
+import com.call91.global.error.BusinessException;
+import com.call91.global.error.ErrorCode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.EnumSet;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 병원 호출 상태 전이 관리 및 이벤트 기록
+ * - 허용된 상태 전이만 통과
+ * - 상태 전이 시 CallEvent 자동 기록 (append-only)
+ */
+@Service
+@Transactional
+public class CallStateMachine {
+
+    private static final Logger log = LoggerFactory.getLogger(CallStateMachine.class);
+
+    private final HospitalCallRepository hospitalCallRepository;
+    private final CallEventRepository callEventRepository;
+
+    // 상태 전이 규칙 맵
+    private static final Map<HospitalCallStatus, Set<HospitalCallStatus>> ALLOWED_TRANSITIONS = Map.of(
+            HospitalCallStatus.QUEUED, EnumSet.of(
+                    HospitalCallStatus.DIALING,
+                    HospitalCallStatus.ACCEPTED,
+                    HospitalCallStatus.REJECTED,
+                    HospitalCallStatus.DOCTOR_CHECKING,
+                    HospitalCallStatus.CANCELLED
+            ),
+            HospitalCallStatus.DIALING, EnumSet.of(
+                    HospitalCallStatus.ACCEPTED,
+                    HospitalCallStatus.REJECTED,
+                    HospitalCallStatus.DOCTOR_CHECKING,
+                    HospitalCallStatus.NO_ANSWER,
+                    HospitalCallStatus.CANCELLED
+            ),
+            HospitalCallStatus.DOCTOR_CHECKING, EnumSet.of(
+                    HospitalCallStatus.ACCEPTED,
+                    HospitalCallStatus.REJECTED,
+                    HospitalCallStatus.NO_ANSWER,
+                    HospitalCallStatus.CANCELLED
+            ),
+            HospitalCallStatus.ACCEPTED, EnumSet.of(
+                    HospitalCallStatus.SELECTED,
+                    HospitalCallStatus.CANCELLED
+            ),
+            HospitalCallStatus.REJECTED, EnumSet.noneOf(HospitalCallStatus.class),
+            HospitalCallStatus.NO_ANSWER, EnumSet.noneOf(HospitalCallStatus.class),
+            HospitalCallStatus.SELECTED, EnumSet.noneOf(HospitalCallStatus.class),
+            HospitalCallStatus.CANCELLED, EnumSet.noneOf(HospitalCallStatus.class)
+    );
+
+    public CallStateMachine(HospitalCallRepository hospitalCallRepository,
+                           CallEventRepository callEventRepository) {
+        this.hospitalCallRepository = hospitalCallRepository;
+        this.callEventRepository = callEventRepository;
+    }
+
+    /**
+     * 상태 전이 가능 여부 검증
+     *
+     * @param fromStatus 현재 상태
+     * @param toStatus 전이할 상태
+     * @return 전이 가능 여부
+     */
+    public boolean canTransition(HospitalCallStatus fromStatus, HospitalCallStatus toStatus) {
+        Set<HospitalCallStatus> allowedStatuses = ALLOWED_TRANSITIONS.get(fromStatus);
+        return allowedStatuses != null && allowedStatuses.contains(toStatus);
+    }
+
+    /**
+     * 상태 전이 실행 및 이벤트 기록
+     *
+     * @param hospitalCall 병원 호출
+     * @param toStatus 전이할 상태
+     * @param reason 전이 사유
+     * @throws BusinessException 허용되지 않은 상태 전이 시
+     */
+    public void transition(HospitalCall hospitalCall, HospitalCallStatus toStatus, CallEventReason reason) {
+        HospitalCallStatus fromStatus = hospitalCall.getStatus();
+
+        // 같은 상태로의 전이는 무시
+        if (fromStatus == toStatus) {
+            log.debug("Same status transition ignored: {}", toStatus);
+            return;
+        }
+
+        // 상태 전이 가능 여부 검증
+        if (!canTransition(fromStatus, toStatus)) {
+            log.error("Invalid state transition: {} -> {}", fromStatus, toStatus);
+            throw new BusinessException(ErrorCode.INVALID_CALL_STATUS_TRANSITION,
+                    String.format("허용되지 않은 상태 전이입니다: %s -> %s", fromStatus, toStatus));
+        }
+
+        // 상태 전이 수행 (HospitalCall 도메인 메서드 활용)
+        performTransition(hospitalCall, toStatus);
+
+        // CallEvent 기록 (append-only)
+        CallEvent event = new CallEvent(hospitalCall, fromStatus, toStatus, reason);
+        callEventRepository.save(event);
+
+        log.info("Call status transitioned: callId={}, {} -> {}, reason={}",
+                hospitalCall.getId(), fromStatus, toStatus, reason);
+    }
+
+    /**
+     * 상태 전이 수행 (HospitalCall 도메인 메서드 활용)
+     */
+    private void performTransition(HospitalCall hospitalCall, HospitalCallStatus toStatus) {
+        switch (toStatus) {
+            case ACCEPTED:
+                hospitalCall.accept();
+                break;
+            case REJECTED:
+                hospitalCall.reject();
+                break;
+            case NO_ANSWER:
+                hospitalCall.noAnswer();
+                break;
+            case CANCELLED:
+                hospitalCall.cancel();
+                break;
+            case SELECTED:
+                hospitalCall.select();
+                break;
+            default:
+                // DIALING, DOCTOR_CHECKING은 별도 메서드에서 처리
+                break;
+        }
+    }
+
+    /**
+     * DIALING 상태로 전이 (AI 호출 시작)
+     *
+     * @param hospitalCall 병원 호출
+     * @param caller 호출자 (AI or PARAMEDIC)
+     */
+    public void startDialing(HospitalCall hospitalCall, CallCaller caller) {
+        HospitalCallStatus fromStatus = hospitalCall.getStatus();
+
+        if (!canTransition(fromStatus, HospitalCallStatus.DIALING)) {
+            throw new BusinessException(ErrorCode.INVALID_CALL_STATUS_TRANSITION,
+                    String.format("DIALING으로 전이할 수 없습니다: %s", fromStatus));
+        }
+
+        hospitalCall.startDialing(caller);
+
+        CallEvent event = new CallEvent(
+                hospitalCall,
+                fromStatus,
+                HospitalCallStatus.DIALING,
+                caller == CallCaller.AI ? CallEventReason.SCHEDULED : CallEventReason.DIRECT_CALL
+        );
+        callEventRepository.save(event);
+
+        log.info("Call started dialing: callId={}, caller={}", hospitalCall.getId(), caller);
+    }
+
+    /**
+     * DOCTOR_CHECKING 상태로 전이
+     *
+     * @param hospitalCall 병원 호출
+     * @param reason 전이 사유
+     */
+    public void startDoctorChecking(HospitalCall hospitalCall, CallEventReason reason) {
+        HospitalCallStatus fromStatus = hospitalCall.getStatus();
+
+        if (!canTransition(fromStatus, HospitalCallStatus.DOCTOR_CHECKING)) {
+            throw new BusinessException(ErrorCode.INVALID_CALL_STATUS_TRANSITION,
+                    String.format("DOCTOR_CHECKING으로 전이할 수 없습니다: %s", fromStatus));
+        }
+
+        // wait_until은 호출하는 쪽에서 설정
+        // hospitalCall.doctorChecking(waitUntil) 형태로 호출
+
+        CallEvent event = new CallEvent(hospitalCall, fromStatus, HospitalCallStatus.DOCTOR_CHECKING, reason);
+        callEventRepository.save(event);
+
+        log.info("Call status changed to DOCTOR_CHECKING: callId={}", hospitalCall.getId());
+    }
+}
