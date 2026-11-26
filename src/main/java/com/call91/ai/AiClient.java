@@ -7,7 +7,6 @@ import com.call91.global.error.BusinessException;
 import com.call91.global.error.ErrorCode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
@@ -28,7 +27,7 @@ public class AiClient {
 
     private final WebClient aiWebClient;
 
-    public AiClient(@Qualifier("aiWebClient") WebClient aiWebClient) {
+    public AiClient(WebClient aiWebClient) {
         this.aiWebClient = aiWebClient;
     }
 

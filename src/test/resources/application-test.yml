@@ -1,0 +1,46 @@
+spring:
+  application:
+    name: Call91-Test
+
+  # Use local PostgreSQL from Docker Compose
+  datasource:
+    url: jdbc:postgresql://localhost:5432/call91
+    username: call91
+    password: call91dev
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: true
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+    open-in-view: false
+
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
+    clean-disabled: false
+
+  # Disable Docker Compose in tests
+  docker:
+    compose:
+      enabled: false
+
+# AI server will be mocked with MockWebServer
+ai:
+  server:
+    base-url: http://localhost:${mock.ai.port:9999}
+
+# Disable scheduling in tests (we'll test it separately)
+spring.task.scheduling.enabled: false
+
+logging:
+  level:
+    com.call91: DEBUG
+    org.springframework.test: INFO
+    org.hibernate.SQL: DEBUG
+    org.testcontainers: INFO

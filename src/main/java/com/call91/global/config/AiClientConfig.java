@@ -5,8 +5,6 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.reactive.function.client.WebClient;
 
-import java.time.Duration;
-
 @Configuration
 public class AiClientConfig {
 
@@ -14,8 +12,8 @@ public class AiClientConfig {
     private String aiServerBaseUrl;
 
     @Bean
-    public WebClient aiWebClient(WebClient.Builder webClientBuilder) {
-        return webClientBuilder
+    public WebClient aiWebClient() {
+        return WebClient.builder()
                 .baseUrl(aiServerBaseUrl)
                 .defaultHeader("Content-Type", "application/json")
                 .codecs(configurer -> configurer
