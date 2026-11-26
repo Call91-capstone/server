@@ -53,7 +53,7 @@ public class InternalController {
         callStateMachine.transition(call, toStatus, CallEventReason.AI_RESULT);
 
         // 녹취 정보 저장
-        call.updateTranscript(callback.transcript(), callback.recordingUrl());
+        call.updateCallResult(callback.transcript(), callback.recordingUrl());
 
         log.info("AI call result received: callId={}, result={}", callback.callId(), callback.result());
     }

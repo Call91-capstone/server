@@ -25,6 +25,7 @@ import reactor.core.publisher.Mono;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 병원 호출 서비스
@@ -129,14 +130,18 @@ public class CallService {
      * @return CallRequest
      */
     private CallRequest createCallRequest(HospitalCall hospitalCall, PatientRecord patientRecord) {
-        ObjectNode script = objectMapper.createObjectNode();
-        script.put("ktasLevel", hospitalCall.getDispatch().getKtasLevel());
-        script.put("age", patientRecord.getAge());
-        script.put("sex", patientRecord.getSex());
-        script.put("chiefComplaint", patientRecord.getChiefComplaint());
-        script.put("consciousness", patientRecord.getConsciousness());
-        script.put("vitalSigns", patientRecord.getVitalSigns());
-        script.put("cprInProgress", patientRecord.getCprInProgress());
+        ObjectNode scriptNode = objectMapper.createObjectNode();
+        scriptNode.put("ktasLevel", hospitalCall.getDispatch().getKtasLevel());
+        scriptNode.put("age", patientRecord.getAge());
+        scriptNode.put("sex", patientRecord.getSex());
+        scriptNode.put("chiefComplaint", patientRecord.getChiefComplaint());
+        scriptNode.put("consciousness", patientRecord.getConsciousness());
+        scriptNode.put("vitalSigns", patientRecord.getVitalSigns());
+        scriptNode.put("cprInProgress", patientRecord.getCprInProgress());
+
+        // ObjectNode를 Map으로 변환
+        @SuppressWarnings("unchecked")
+        Map<String, Object> script = objectMapper.convertValue(scriptNode, Map.class);
 
         return new CallRequest(
                 hospitalCall.getId(),

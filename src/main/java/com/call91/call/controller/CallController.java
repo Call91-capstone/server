@@ -56,15 +56,17 @@ public class CallController {
         return calls.stream()
                 .map(call -> new HospitalCallResponse(
                         call.getId(),
+                        call.getDispatch().getId(),
                         call.getHospital().getId(),
                         call.getHospital().getName(),
                         call.getStatus(),
                         call.getCaller(),
+                        call.getSequenceNo(),
                         call.getDistanceKm(),
                         call.getEtaMin(),
                         call.getCalledAt(),
                         call.getRespondedAt(),
-                        call.getTranscript()
+                        call.getWaitUntil()
                 ))
                 .collect(Collectors.toList());
     }
@@ -116,6 +118,7 @@ public class CallController {
             @CurrentParamedic Long paramedicId,
             @Valid @RequestBody SelectHospitalRequest request
     ) {
-        dispatchService.selectHospital(dispatchId, request.hospitalId());
+        HospitalCall selectedCall = callService.getCall(request.hospitalCallId());
+        dispatchService.selectHospital(dispatchId, selectedCall.getHospital().getId());
     }
 }

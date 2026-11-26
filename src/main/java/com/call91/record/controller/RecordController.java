@@ -31,7 +31,6 @@ public class RecordController {
                 hospitalStaffId,
                 request.actualKtasLevel(),
                 request.actualCondition(),
-                request.mismatch(),
                 request.note()
         );
     }

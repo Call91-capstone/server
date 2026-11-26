@@ -71,8 +71,8 @@ public class PatientService {
 
         // AI 추출 결과 저장
         try {
-            String aiExtractedJson = objectMapper.writeValueAsString(aiResponse.getItems());
-            String missingItemsJson = objectMapper.writeValueAsString(aiResponse.getMissing());
+            String aiExtractedJson = objectMapper.writeValueAsString(aiResponse.items());
+            String missingItemsJson = objectMapper.writeValueAsString(aiResponse.missing());
 
             patientRecord.updateFromAiExtraction(transcript, aiExtractedJson, missingItemsJson);
         } catch (JsonProcessingException e) {
@@ -81,18 +81,18 @@ public class PatientService {
         }
 
         // Dispatch에 KTAS 레벨과 응급 카테고리 설정
-        EmergencyCategory category = EmergencyCategory.valueOf(aiResponse.getCategory());
-        dispatch.confirmPatientInfo(aiResponse.getKtasLevel(), category);
+        EmergencyCategory category = EmergencyCategory.valueOf(aiResponse.category());
+        dispatch.confirmPatientInfo(aiResponse.ktasLevel(), category);
 
         log.info("Voice processed: dispatchId={}, ktasLevel={}, category={}",
-                dispatchId, aiResponse.getKtasLevel(), category);
+                dispatchId, aiResponse.ktasLevel(), category);
 
         return new VoiceUploadResponse(
-                aiResponse.getKtasLevel(),
-                aiResponse.getCategory(),
-                aiResponse.getItems(),
-                aiResponse.getMissing(),
-                aiResponse.getWarnings()
+                aiResponse.ktasLevel(),
+                aiResponse.category(),
+                aiResponse.items(),
+                aiResponse.missing(),
+                aiResponse.warnings()
         );
     }
 
@@ -107,17 +107,28 @@ public class PatientService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.ENTITY_NOT_FOUND,
                         "환자 정보를 먼저 등록해주세요."));
 
+        // VitalSigns Map을 JSON String으로 변환
+        String vitalSignsJson = null;
+        if (request.vitalSigns() != null) {
+            try {
+                vitalSignsJson = objectMapper.writeValueAsString(request.vitalSigns());
+            } catch (JsonProcessingException e) {
+                log.error("Failed to serialize vital signs", e);
+                throw new BusinessException(ErrorCode.INTERNAL_SERVER_ERROR, "Vital signs 저장 실패");
+            }
+        }
+
         // 환자 정보 업데이트
         patientRecord.updatePatientInfo(
-                request.getAge(),
-                request.getSex(),
-                request.getChiefComplaint(),
-                request.getConsciousness(),
-                request.getVitalSigns(),
-                request.getCprInProgress(),
-                request.getMedications(),
-                request.getSurgeryHistory(),
-                request.getOnsetAt()
+                request.age(),
+                request.sex(),
+                request.chiefComplaint(),
+                request.consciousness(),
+                vitalSignsJson,
+                request.cprInProgress(),
+                request.medications(),
+                request.surgeryHistory(),
+                request.onsetAt()
         );
 
         // 확정 처리
