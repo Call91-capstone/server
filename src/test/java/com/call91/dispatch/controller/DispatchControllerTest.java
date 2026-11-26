@@ -12,7 +12,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultHandlers.print;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -59,6 +59,38 @@ class DispatchControllerTest extends IntegrationTestBase {
         assertThat(dispatch.getStatus()).isEqualTo(DispatchStatus.VOICE);
         assertThat(dispatch.getParamedic().getId()).isEqualTo(1L);
         assertThat(dispatch.getTeam().getId()).isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("출동을 성공적으로 조회한다")
+    void shouldGetDispatch_successfully() throws Exception {
+        // given - 출동 먼저 생성
+        CreateDispatchRequest request = TestFixtures.createDispatchRequest();
+        String createResponse = mockMvc.perform(post("/api/dispatches")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andReturn().getResponse().getContentAsString();
+
+        Long dispatchId = objectMapper.readTree(createResponse).get("id").asLong();
+
+        // when & then - 조회
+        mockMvc.perform(get("/api/dispatches/" + dispatchId))
+                .andDo(print())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(dispatchId))
+                .andExpect(jsonPath("$.status").value(DispatchStatus.VOICE.name()))
+                .andExpect(jsonPath("$.teamId").value(1))
+                .andExpect(jsonPath("$.paramedicId").value(1));
+    }
+
+    @Test
+    @DisplayName("존재하지 않는 출동 조회 시 404 에러를 반환한다")
+    void shouldReturn404_whenDispatchNotFound() throws Exception {
+        mockMvc.perform(get("/api/dispatches/999"))
+                .andDo(print())
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("D001"));
     }
 
     @Test
@@ -208,5 +240,50 @@ class DispatchControllerTest extends IntegrationTestBase {
                 .andDo(print())
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("C001"));
+    }
+
+    @Test
+    @DisplayName("위치를 성공적으로 업데이트한다")
+    void shouldUpdateLocation_successfully() throws Exception {
+        // given - 출동 먼저 생성
+        CreateDispatchRequest createReq = TestFixtures.createDispatchRequest();
+        String createResponse = mockMvc.perform(post("/api/dispatches")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(createReq)))
+                .andReturn().getResponse().getContentAsString();
+
+        Long dispatchId = objectMapper.readTree(createResponse).get("id").asLong();
+
+        // when & then - 위치 업데이트
+        mockMvc.perform(put("/api/dispatches/" + dispatchId + "/location")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(TestFixtures.updateLocationRequest())))
+                .andDo(print())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.lat").value(35.6))
+                .andExpect(jsonPath("$.lng").value(129.4));
+    }
+
+    @Test
+    @DisplayName("환자 정보 미확정 시 출동 종료 실패")
+    void shouldReturn400_whenCloseDispatchWithoutPatientConfirm() throws Exception {
+        // given - 출동 생성 (환자 정보 없음)
+        CreateDispatchRequest createReq = TestFixtures.createDispatchRequest();
+        String createResponse = mockMvc.perform(post("/api/dispatches")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(createReq)))
+                .andReturn().getResponse().getContentAsString();
+
+        Long dispatchId = objectMapper.readTree(createResponse).get("id").asLong();
+
+        // when & then - 환자 정보 없이 종료 시도
+        mockMvc.perform(post("/api/dispatches/" + dispatchId + "/close")
+                        .header(PARAMEDIC_HEADER, "1"))
+                .andDo(print())
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("D004"));
     }
 }

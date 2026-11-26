@@ -1,6 +1,7 @@
 package com.call91.fixture;
 
 import com.call91.dispatch.dto.CreateDispatchRequest;
+import com.call91.dispatch.dto.UpdateLocationRequest;
 import com.call91.patient.dto.UpdatePatientRequest;
 
 import java.util.Map;
@@ -38,6 +39,13 @@ public class TestFixtures {
                 lat,
                 lng
         );
+    }
+
+    /**
+     * 위치 업데이트 요청 - 기본값
+     */
+    public static UpdateLocationRequest updateLocationRequest() {
+        return new UpdateLocationRequest(35.6, 129.4);
     }
 
     /**

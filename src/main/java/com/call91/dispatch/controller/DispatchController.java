@@ -22,6 +22,28 @@ public class DispatchController {
     }
 
     /**
+     * 출동 조회
+     * GET /api/dispatches/{id}
+     */
+    @GetMapping("/{id}")
+    public DispatchResponse getDispatch(@PathVariable Long id) {
+        Dispatch dispatch = dispatchService.getDispatch(id);
+
+        return new DispatchResponse(
+                dispatch.getId(),
+                dispatch.getTeam().getId(),
+                dispatch.getParamedic().getId(),
+                dispatch.getKtasLevel(),
+                dispatch.getEmergencyCategory() != null ? dispatch.getEmergencyCategory().name() : null,
+                dispatch.getStatus(),
+                dispatch.getOriginLat(),
+                dispatch.getOriginLng(),
+                dispatch.getSelectedHospital() != null ? dispatch.getSelectedHospital().getId() : null,
+                dispatch.getStartedAt()
+        );
+    }
+
+    /**
      * 출동 시작
      * POST /api/dispatches
      */
