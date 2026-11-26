@@ -1,6 +1,7 @@
 package com.call91.patient.controller;
 
 import com.call91.global.web.CurrentParamedic;
+import com.call91.patient.domain.PatientRecord;
 import com.call91.patient.dto.UpdatePatientRequest;
 import com.call91.patient.dto.VoiceUploadRequest;
 import com.call91.patient.dto.VoiceUploadResponse;
@@ -16,6 +17,15 @@ public class PatientController {
 
     public PatientController(PatientService patientService) {
         this.patientService = patientService;
+    }
+
+    /**
+     * 환자 정보 조회
+     * GET /api/dispatches/{dispatchId}/patient
+     */
+    @GetMapping("/patient")
+    public PatientRecord getPatientInfo(@PathVariable Long dispatchId) {
+        return patientService.getPatientInfo(dispatchId);
     }
 
     /**
