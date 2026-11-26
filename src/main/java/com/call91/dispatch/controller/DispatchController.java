@@ -1,9 +1,12 @@
 package com.call91.dispatch.controller;
 
+import com.call91.dispatch.domain.Dispatch;
+import com.call91.dispatch.domain.DispatchLocation;
 import com.call91.dispatch.dto.CreateDispatchRequest;
 import com.call91.dispatch.dto.DispatchResponse;
 import com.call91.dispatch.dto.LocationResponse;
 import com.call91.dispatch.dto.UpdateLocationRequest;
+import com.call91.dispatch.service.DispatchService;
 import com.call91.global.web.CurrentParamedic;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
@@ -12,8 +15,11 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/dispatches")
 public class DispatchController {
 
-    // TODO: DispatchService 주입 필요 (Service 레이어 완성 후)
-    // private final DispatchService dispatchService;
+    private final DispatchService dispatchService;
+
+    public DispatchController(DispatchService dispatchService) {
+        this.dispatchService = dispatchService;
+    }
 
     /**
      * 출동 시작
@@ -24,9 +30,25 @@ public class DispatchController {
             @CurrentParamedic Long paramedicId,
             @Valid @RequestBody CreateDispatchRequest request
     ) {
-        // TODO: Service 레이어 연결
-        // return dispatchService.createDispatch(paramedicId, request);
-        throw new UnsupportedOperationException("Service layer not implemented yet");
+        Dispatch dispatch = dispatchService.createDispatch(
+                request.teamId(),
+                request.paramedicId(),
+                request.originLat(),
+                request.originLng()
+        );
+
+        return new DispatchResponse(
+                dispatch.getId(),
+                dispatch.getTeam().getId(),
+                dispatch.getParamedic().getId(),
+                dispatch.getKtasLevel(),
+                dispatch.getEmergencyCategory() != null ? dispatch.getEmergencyCategory().name() : null,
+                dispatch.getStatus(),
+                dispatch.getOriginLat(),
+                dispatch.getOriginLng(),
+                dispatch.getSelectedHospital() != null ? dispatch.getSelectedHospital().getId() : null,
+                dispatch.getStartedAt()
+        );
     }
 
     /**
@@ -39,9 +61,18 @@ public class DispatchController {
             @CurrentParamedic Long paramedicId,
             @Valid @RequestBody UpdateLocationRequest request
     ) {
-        // TODO: Service 레이어 연결
-        // return dispatchService.updateLocation(id, paramedicId, request);
-        throw new UnsupportedOperationException("Service layer not implemented yet");
+        DispatchLocation location = dispatchService.updateLocation(
+                id,
+                request.lat(),
+                request.lng()
+        );
+
+        return new LocationResponse(
+                location.getLat(),
+                location.getLng(),
+                location.getRemainingKm(),
+                location.getEtaSec()
+        );
     }
 
     /**
@@ -53,8 +84,6 @@ public class DispatchController {
             @PathVariable Long id,
             @CurrentParamedic Long paramedicId
     ) {
-        // TODO: Service 레이어 연결
-        // dispatchService.closeDispatch(id, paramedicId);
-        throw new UnsupportedOperationException("Service layer not implemented yet");
+        dispatchService.closeDispatch(id);
     }
 }

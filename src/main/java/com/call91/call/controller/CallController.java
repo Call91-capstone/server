@@ -1,19 +1,34 @@
 package com.call91.call.controller;
 
+import com.call91.call.domain.HospitalCall;
 import com.call91.call.dto.HospitalCallResponse;
 import com.call91.call.dto.RecordCallResultRequest;
 import com.call91.call.dto.SelectHospitalRequest;
+import com.call91.call.service.CallService;
+import com.call91.call.service.DirectCallService;
+import com.call91.dispatch.domain.DispatchCallMode;
+import com.call91.dispatch.service.DispatchService;
 import com.call91.global.web.CurrentParamedic;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
 @RestController
 public class CallController {
 
-    // TODO: CallService, CallPlanner, DirectCallService 주입 필요 (Service 레이어 완성 후)
-    // private final CallService callService;
+    private final CallService callService;
+    private final DirectCallService directCallService;
+    private final DispatchService dispatchService;
+
+    public CallController(CallService callService,
+                         DirectCallService directCallService,
+                         DispatchService dispatchService) {
+        this.callService = callService;
+        this.directCallService = directCallService;
+        this.dispatchService = dispatchService;
+    }
 
     /**
      * KTAS 정책대로 병원 호출 시작
@@ -24,9 +39,7 @@ public class CallController {
             @PathVariable Long dispatchId,
             @CurrentParamedic Long paramedicId
     ) {
-        // TODO: Service 레이어 연결
-        // callService.startCalls(dispatchId, paramedicId);
-        throw new UnsupportedOperationException("Service layer not implemented yet");
+        callService.startCalling(dispatchId, DispatchCallMode.AI);
     }
 
     /**
@@ -38,9 +51,22 @@ public class CallController {
             @PathVariable Long dispatchId,
             @CurrentParamedic Long paramedicId
     ) {
-        // TODO: Service 레이어 연결
-        // return callService.getCalls(dispatchId, paramedicId);
-        throw new UnsupportedOperationException("Service layer not implemented yet");
+        List<HospitalCall> calls = callService.getCalls(dispatchId);
+
+        return calls.stream()
+                .map(call -> new HospitalCallResponse(
+                        call.getId(),
+                        call.getHospital().getId(),
+                        call.getHospital().getName(),
+                        call.getStatus(),
+                        call.getCaller(),
+                        call.getDistanceKm(),
+                        call.getEtaMin(),
+                        call.getCalledAt(),
+                        call.getRespondedAt(),
+                        call.getTranscript()
+                ))
+                .collect(Collectors.toList());
     }
 
     /**
@@ -52,9 +78,7 @@ public class CallController {
             @PathVariable Long callId,
             @CurrentParamedic Long paramedicId
     ) {
-        // TODO: Service 레이어 연결
-        // directCallService.startDirectCall(callId, paramedicId);
-        throw new UnsupportedOperationException("Service layer not implemented yet");
+        directCallService.startDirectCall(callId);
     }
 
     /**
@@ -67,9 +91,7 @@ public class CallController {
             @CurrentParamedic Long paramedicId,
             @Valid @RequestBody RecordCallResultRequest request
     ) {
-        // TODO: Service 레이어 연결
-        // callService.recordCallResult(callId, paramedicId, request);
-        throw new UnsupportedOperationException("Service layer not implemented yet");
+        directCallService.recordCallResult(callId, request.result());
     }
 
     /**
@@ -81,9 +103,7 @@ public class CallController {
             @PathVariable Long dispatchId,
             @CurrentParamedic Long paramedicId
     ) {
-        // TODO: Service 레이어 연결
-        // callService.cancelAllCalls(dispatchId, paramedicId);
-        throw new UnsupportedOperationException("Service layer not implemented yet");
+        callService.cancelAllCalls(dispatchId);
     }
 
     /**
@@ -96,8 +116,6 @@ public class CallController {
             @CurrentParamedic Long paramedicId,
             @Valid @RequestBody SelectHospitalRequest request
     ) {
-        // TODO: Service 레이어 연결
-        // callService.selectHospital(dispatchId, paramedicId, request);
-        throw new UnsupportedOperationException("Service layer not implemented yet");
+        dispatchService.selectHospital(dispatchId, request.hospitalId());
     }
 }
