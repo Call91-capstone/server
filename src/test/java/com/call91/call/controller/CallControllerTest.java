@@ -75,6 +75,47 @@ class CallControllerTest extends IntegrationTestBase {
     }
 
     @Test
+    @DisplayName("병원을 선택한다")
+    void shouldSelectHospital_successfully() throws Exception {
+        // given - 출동 생성
+        CreateDispatchRequest createReq = TestFixtures.createDispatchRequest();
+        String createResponse = mockMvc.perform(post("/api/dispatches")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(createReq)))
+                .andReturn().getResponse().getContentAsString();
+
+        Long dispatchId = objectMapper.readTree(createResponse).get("id").asLong();
+
+        // given - Dispatch를 CALLING 상태로 변경
+        var dispatch = dispatchRepository.findById(dispatchId).get();
+        dispatch.startCalling(com.call91.dispatch.domain.DispatchCallMode.AI);
+        dispatchRepository.save(dispatch);
+
+        // given - 병원 호출 생성 및 ACCEPTED 상태로 변경
+        var hospital = hospitalRepository.findById(1L).get();
+        var hospitalCall = new com.call91.call.domain.HospitalCall(
+                dispatch, hospital, 1, 5.0, 15, null
+        );
+        hospitalCall.accept();
+        hospitalCallRepository.save(hospitalCall);
+
+        // when & then - 병원 선택
+        var selectReq = new com.call91.call.dto.SelectHospitalRequest(hospitalCall.getId());
+        mockMvc.perform(post("/api/dispatches/" + dispatchId + "/select")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(selectReq)))
+                .andDo(print())
+                .andExpect(status().isOk());
+
+        // 검증
+        var updatedDispatch = dispatchRepository.findById(dispatchId).get();
+        assertThat(updatedDispatch.getSelectedHospital()).isNotNull();
+        assertThat(updatedDispatch.getSelectedHospital().getId()).isEqualTo(1L);
+    }
+
+    @Test
     @DisplayName("전체 호출을 취소한다")
     void shouldCancelAllCalls_successfully() throws Exception {
         // given - 출동 생성
