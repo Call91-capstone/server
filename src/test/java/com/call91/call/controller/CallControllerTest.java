@@ -25,6 +25,12 @@ class CallControllerTest extends IntegrationTestBase {
     @Autowired
     private com.call91.hospital.repository.HospitalRepository hospitalRepository;
 
+    @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private jakarta.persistence.EntityManager entityManager;
+
     @Test
     @DisplayName("병원 호출 목록을 조회한다")
     void shouldGetCalls_successfully() throws Exception {
@@ -114,6 +120,9 @@ class CallControllerTest extends IntegrationTestBase {
         assertThat(updatedDispatch.getSelectedHospital()).isNotNull();
         assertThat(updatedDispatch.getSelectedHospital().getId()).isEqualTo(1L);
     }
+
+    // TODO: 병원 호출 시작은 AI 서버 필요 (MockWebServer 설정 후 추가)
+    // CallService.startCalling → AI 모드에서 AI 서버 호출
 
     @Test
     @DisplayName("전체 호출을 취소한다")
