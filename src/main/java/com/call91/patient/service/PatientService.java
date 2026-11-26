@@ -1,0 +1,141 @@
+package com.call91.patient.service;
+
+import com.call91.ai.AiClient;
+import com.call91.ai.dto.ExtractResponse;
+import com.call91.dispatch.domain.Dispatch;
+import com.call91.dispatch.domain.EmergencyCategory;
+import com.call91.dispatch.repository.DispatchRepository;
+import com.call91.global.error.BusinessException;
+import com.call91.global.error.ErrorCode;
+import com.call91.patient.domain.PatientRecord;
+import com.call91.patient.dto.UpdatePatientRequest;
+import com.call91.patient.dto.VoiceUploadResponse;
+import com.call91.patient.repository.PatientRecordRepository;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 환자 정보 처리 서비스
+ * - 음성 → AI 추출 → PatientRecord 생성/업데이트
+ * - 대원 확인/수정 반영
+ */
+@Service
+@Transactional
+public class PatientService {
+
+    private static final Logger log = LoggerFactory.getLogger(PatientService.class);
+
+    private final DispatchRepository dispatchRepository;
+    private final PatientRecordRepository patientRecordRepository;
+    private final AiClient aiClient;
+    private final ObjectMapper objectMapper;
+
+    public PatientService(DispatchRepository dispatchRepository,
+                         PatientRecordRepository patientRecordRepository,
+                         AiClient aiClient,
+                         ObjectMapper objectMapper) {
+        this.dispatchRepository = dispatchRepository;
+        this.patientRecordRepository = patientRecordRepository;
+        this.aiClient = aiClient;
+        this.objectMapper = objectMapper;
+    }
+
+    /**
+     * 음성 텍스트 처리 → AI 항목 추출 → PatientRecord 생성/업데이트
+     *
+     * @param dispatchId 출동 ID
+     * @param transcript 음성 텍스트
+     * @return AI 추출 결과 (ktasLevel, category, missingItems, warnings)
+     */
+    public VoiceUploadResponse processVoice(Long dispatchId, String transcript) {
+        Dispatch dispatch = dispatchRepository.findById(dispatchId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.DISPATCH_NOT_FOUND));
+
+        // AI 서버에 항목 추출 요청
+        ExtractResponse aiResponse = aiClient.extractPatientInfo(transcript).block();
+
+        if (aiResponse == null) {
+            throw new BusinessException(ErrorCode.AI_EXTRACTION_FAILED, "AI 응답이 없습니다.");
+        }
+
+        // PatientRecord 생성 또는 조회
+        PatientRecord patientRecord = patientRecordRepository.findByDispatchId(dispatchId)
+                .orElseGet(() -> {
+                    PatientRecord newRecord = new PatientRecord(dispatch);
+                    return patientRecordRepository.save(newRecord);
+                });
+
+        // AI 추출 결과 저장
+        try {
+            String aiExtractedJson = objectMapper.writeValueAsString(aiResponse.getItems());
+            String missingItemsJson = objectMapper.writeValueAsString(aiResponse.getMissing());
+
+            patientRecord.updateFromAiExtraction(transcript, aiExtractedJson, missingItemsJson);
+        } catch (JsonProcessingException e) {
+            log.error("Failed to serialize AI response", e);
+            throw new BusinessException(ErrorCode.INTERNAL_SERVER_ERROR, "AI 응답 저장 실패");
+        }
+
+        // Dispatch에 KTAS 레벨과 응급 카테고리 설정
+        EmergencyCategory category = EmergencyCategory.valueOf(aiResponse.getCategory());
+        dispatch.confirmPatientInfo(aiResponse.getKtasLevel(), category);
+
+        log.info("Voice processed: dispatchId={}, ktasLevel={}, category={}",
+                dispatchId, aiResponse.getKtasLevel(), category);
+
+        return new VoiceUploadResponse(
+                aiResponse.getKtasLevel(),
+                aiResponse.getCategory(),
+                aiResponse.getItems(),
+                aiResponse.getMissing(),
+                aiResponse.getWarnings()
+        );
+    }
+
+    /**
+     * 대원이 확인/수정한 환자 정보 반영
+     *
+     * @param dispatchId 출동 ID
+     * @param request 수정된 환자 정보
+     */
+    public void confirmPatientInfo(Long dispatchId, UpdatePatientRequest request) {
+        PatientRecord patientRecord = patientRecordRepository.findByDispatchId(dispatchId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.ENTITY_NOT_FOUND,
+                        "환자 정보를 먼저 등록해주세요."));
+
+        // 환자 정보 업데이트
+        patientRecord.updatePatientInfo(
+                request.getAge(),
+                request.getSex(),
+                request.getChiefComplaint(),
+                request.getConsciousness(),
+                request.getVitalSigns(),
+                request.getCprInProgress(),
+                request.getMedications(),
+                request.getSurgeryHistory(),
+                request.getOnsetAt()
+        );
+
+        // 확정 처리
+        patientRecord.confirm();
+
+        log.info("Patient info confirmed: dispatchId={}", dispatchId);
+    }
+
+    /**
+     * 환자 정보 조회
+     *
+     * @param dispatchId 출동 ID
+     * @return PatientRecord
+     */
+    @Transactional(readOnly = true)
+    public PatientRecord getPatientInfo(Long dispatchId) {
+        return patientRecordRepository.findByDispatchId(dispatchId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.ENTITY_NOT_FOUND,
+                        "환자 정보가 없습니다."));
+    }
+}
