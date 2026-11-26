@@ -64,6 +64,16 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * 잘못된 인자 예외 처리 (헤더 누락, 잘못된 파라미터 등)
+     */
+    @ExceptionHandler(IllegalArgumentException.class)
+    protected ResponseEntity<ErrorResponse> handleIllegalArgumentException(IllegalArgumentException e) {
+        logger.error("IllegalArgumentException: {}", e.getMessage());
+        ErrorResponse response = ErrorResponse.of(ErrorCode.INVALID_INPUT_VALUE, e.getMessage());
+        return new ResponseEntity<>(response, HttpStatus.BAD_REQUEST);
+    }
+
+    /**
      * 지원하지 않는 HTTP 메서드 예외 처리
      */
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)

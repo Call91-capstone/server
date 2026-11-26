@@ -30,13 +30,15 @@ spring:
     compose:
       enabled: false
 
+  # Disable scheduling in tests (we'll test it separately)
+  task:
+    scheduling:
+      enabled: false
+
 # AI server will be mocked with MockWebServer
 ai:
   server:
     base-url: http://localhost:${mock.ai.port:9999}
-
-# Disable scheduling in tests (we'll test it separately)
-spring.task.scheduling.enabled: false
 
 logging:
   level:

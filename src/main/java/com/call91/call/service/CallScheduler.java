@@ -65,9 +65,9 @@ public class CallScheduler {
 
     /**
      * 10초마다 실행: 추가 호출 체크 및 타임아웃 체크
-     * initialDelay를 추가하여 Flyway 마이그레이션 완료 후 실행
+     * initialDelay를 15초로 설정하여 Flyway 마이그레이션 완료 보장
      */
-    @Scheduled(fixedDelay = 10000, initialDelay = 5000)
+    @Scheduled(fixedDelay = 10000, initialDelay = 15000)
     public void scheduledCheck() {
         checkAndExpandCalls();
         checkDoctorCheckingTimeout();

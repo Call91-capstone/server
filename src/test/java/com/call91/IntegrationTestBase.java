@@ -1,5 +1,11 @@
 package com.call91;
 
+import com.call91.call.repository.CallEventRepository;
+import com.call91.call.repository.HospitalCallRepository;
+import com.call91.dispatch.repository.DispatchRepository;
+import com.call91.fixture.TestDataFactory;
+import com.call91.notification.repository.SummaryMessageRepository;
+import com.call91.patient.repository.PatientRecordRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -15,6 +21,7 @@ import org.springframework.web.context.WebApplicationContext;
  * - 모든 Spring Bean 로드
  * - MockMvc로 HTTP 요청 테스트
  * - @Transactional로 각 테스트 후 롤백
+ * - @BeforeEach에서 테스트 데이터 정리
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
@@ -24,6 +31,24 @@ public abstract class IntegrationTestBase {
     @Autowired
     protected WebApplicationContext context;
 
+    @Autowired(required = false)
+    protected DispatchRepository dispatchRepository;
+
+    @Autowired(required = false)
+    protected PatientRecordRepository patientRecordRepository;
+
+    @Autowired(required = false)
+    protected HospitalCallRepository hospitalCallRepository;
+
+    @Autowired(required = false)
+    protected CallEventRepository callEventRepository;
+
+    @Autowired(required = false)
+    protected SummaryMessageRepository summaryMessageRepository;
+
+    @Autowired(required = false)
+    protected TestDataFactory testDataFactory;
+
     protected MockMvc mockMvc;
 
     @BeforeEach
@@ -32,6 +57,36 @@ public abstract class IntegrationTestBase {
         mockMvc = MockMvcBuilders
                 .webAppContextSetup(context)
                 .build();
+
+        // 테스트 데이터 정리 (외래 키 순서 고려)
+        cleanupTestData();
+
+        // 테스트 기본 데이터 준비 (팀, 대원 등)
+        if (testDataFactory != null) {
+            testDataFactory.prepareTestData();
+        }
+    }
+
+    /**
+     * 테스트 데이터 정리
+     * - 외래 키 제약조건을 고려하여 역순으로 삭제
+     */
+    protected void cleanupTestData() {
+        if (callEventRepository != null) {
+            callEventRepository.deleteAll();
+        }
+        if (summaryMessageRepository != null) {
+            summaryMessageRepository.deleteAll();
+        }
+        if (hospitalCallRepository != null) {
+            hospitalCallRepository.deleteAll();
+        }
+        if (patientRecordRepository != null) {
+            patientRecordRepository.deleteAll();
+        }
+        if (dispatchRepository != null) {
+            dispatchRepository.deleteAll();
+        }
     }
 
     /**

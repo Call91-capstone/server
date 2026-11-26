@@ -126,7 +126,7 @@ class DispatchControllerTest extends IntegrationTestBase {
     void shouldCreateMultipleDispatches() throws Exception {
         // given
         CreateDispatchRequest request1 = TestFixtures.createDispatchRequest(1L, 1L, 35.5, 129.3);
-        CreateDispatchRequest request2 = TestFixtures.createDispatchRequest(1L, 2L, 35.6, 129.4);
+        CreateDispatchRequest request2 = TestFixtures.createDispatchRequest(1L, 1L, 35.6, 129.4);
 
         // when - 첫 번째 출동 생성
         mockMvc.perform(post("/api/dispatches")
@@ -137,12 +137,76 @@ class DispatchControllerTest extends IntegrationTestBase {
 
         // when - 두 번째 출동 생성
         mockMvc.perform(post("/api/dispatches")
-                        .header(PARAMEDIC_HEADER, "2")
+                        .header(PARAMEDIC_HEADER, "1")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request2)))
                 .andExpect(status().isOk());
 
         // then - DB에 2개의 출동이 생성됨
         assertThat(dispatchRepository.count()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("존재하지 않는 teamId로 출동 생성 시 실패한다")
+    void shouldReturn404_whenTeamNotFound() throws Exception {
+        // given - 존재하지 않는 teamId
+        CreateDispatchRequest request = TestFixtures.createDispatchRequest(999L, 1L, 35.5, 129.3);
+
+        // when & then
+        mockMvc.perform(post("/api/dispatches")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andDo(print())
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("T001"));
+    }
+
+    @Test
+    @DisplayName("존재하지 않는 paramedicId로 출동 생성 시 실패한다")
+    void shouldReturn404_whenParamedicNotFound() throws Exception {
+        // given - 존재하지 않는 paramedicId
+        CreateDispatchRequest request = TestFixtures.createDispatchRequest(1L, 999L, 35.5, 129.3);
+
+        // when & then
+        mockMvc.perform(post("/api/dispatches")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andDo(print())
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("P001"));
+    }
+
+    @Test
+    @DisplayName("위도 범위를 벗어난 값으로 출동 생성 시 실패한다")
+    void shouldReturn400_whenLatitudeOutOfRange() throws Exception {
+        // given - lat > 90
+        CreateDispatchRequest request = TestFixtures.createDispatchRequest(1L, 1L, 91.0, 129.3);
+
+        // when & then
+        mockMvc.perform(post("/api/dispatches")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andDo(print())
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("C001"));
+    }
+
+    @Test
+    @DisplayName("경도 범위를 벗어난 값으로 출동 생성 시 실패한다")
+    void shouldReturn400_whenLongitudeOutOfRange() throws Exception {
+        // given - lng > 180
+        CreateDispatchRequest request = TestFixtures.createDispatchRequest(1L, 1L, 35.5, 181.0);
+
+        // when & then
+        mockMvc.perform(post("/api/dispatches")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andDo(print())
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("C001"));
     }
 }
