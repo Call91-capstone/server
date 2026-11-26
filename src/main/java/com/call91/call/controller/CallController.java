@@ -9,12 +9,16 @@ import com.call91.call.service.DirectCallService;
 import com.call91.dispatch.domain.DispatchCallMode;
 import com.call91.dispatch.service.DispatchService;
 import com.call91.global.web.CurrentParamedic;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.stream.Collectors;
 
+@Tag(name = "Call", description = "병원 호출 관리 API")
 @RestController
 public class CallController {
 
@@ -30,14 +34,11 @@ public class CallController {
         this.dispatchService = dispatchService;
     }
 
-    /**
-     * KTAS 정책대로 병원 호출 시작
-     * POST /api/dispatches/{dispatchId}/calls/start
-     */
+    @Operation(summary = "병원 호출 시작", description = "KTAS 정책에 따라 병원 호출을 시작합니다")
     @PostMapping("/api/dispatches/{dispatchId}/calls/start")
     public void startCalls(
-            @PathVariable Long dispatchId,
-            @CurrentParamedic Long paramedicId
+            @Parameter(description = "출동 ID") @PathVariable Long dispatchId,
+            @Parameter(hidden = true) @CurrentParamedic Long paramedicId
     ) {
         callService.startCalling(dispatchId, DispatchCallMode.AI);
     }

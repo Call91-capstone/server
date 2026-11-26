@@ -6,9 +6,11 @@ import com.call91.patient.dto.UpdatePatientRequest;
 import com.call91.patient.dto.VoiceUploadRequest;
 import com.call91.patient.dto.VoiceUploadResponse;
 import com.call91.patient.service.PatientService;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
+@Tag(name = "Patient", description = "환자 정보 관리 API")
 @RestController
 @RequestMapping("/api/dispatches/{dispatchId}")
 public class PatientController {

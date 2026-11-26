@@ -8,9 +8,13 @@ import com.call91.dispatch.dto.LocationResponse;
 import com.call91.dispatch.dto.UpdateLocationRequest;
 import com.call91.dispatch.service.DispatchService;
 import com.call91.global.web.CurrentParamedic;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
+@Tag(name = "Dispatch", description = "출동 관리 API")
 @RestController
 @RequestMapping("/api/dispatches")
 public class DispatchController {
@@ -21,12 +25,10 @@ public class DispatchController {
         this.dispatchService = dispatchService;
     }
 
-    /**
-     * 출동 조회
-     * GET /api/dispatches/{id}
-     */
+    @Operation(summary = "출동 조회", description = "출동 ID로 출동 상세 정보를 조회합니다")
     @GetMapping("/{id}")
-    public DispatchResponse getDispatch(@PathVariable Long id) {
+    public DispatchResponse getDispatch(
+            @Parameter(description = "출동 ID") @PathVariable Long id) {
         Dispatch dispatch = dispatchService.getDispatch(id);
 
         return new DispatchResponse(
@@ -43,13 +45,10 @@ public class DispatchController {
         );
     }
 
-    /**
-     * 출동 시작
-     * POST /api/dispatches
-     */
+    @Operation(summary = "출동 생성", description = "새로운 출동을 시작합니다")
     @PostMapping
     public DispatchResponse createDispatch(
-            @CurrentParamedic Long paramedicId,
+            @Parameter(hidden = true) @CurrentParamedic Long paramedicId,
             @Valid @RequestBody CreateDispatchRequest request
     ) {
         Dispatch dispatch = dispatchService.createDispatch(
@@ -73,14 +72,11 @@ public class DispatchController {
         );
     }
 
-    /**
-     * 구급차 GPS 위치 갱신 (선택 병원까지 남은 거리·시간 반환)
-     * PUT /api/dispatches/{id}/location
-     */
+    @Operation(summary = "위치 업데이트", description = "구급차 GPS 위치를 갱신하고 선택 병원까지 남은 거리/시간을 반환합니다")
     @PutMapping("/{id}/location")
     public LocationResponse updateLocation(
-            @PathVariable Long id,
-            @CurrentParamedic Long paramedicId,
+            @Parameter(description = "출동 ID") @PathVariable Long id,
+            @Parameter(hidden = true) @CurrentParamedic Long paramedicId,
             @Valid @RequestBody UpdateLocationRequest request
     ) {
         DispatchLocation location = dispatchService.updateLocation(
@@ -97,14 +93,11 @@ public class DispatchController {
         );
     }
 
-    /**
-     * 출동 종료
-     * POST /api/dispatches/{id}/close
-     */
+    @Operation(summary = "출동 종료", description = "출동을 종료합니다 (환자 정보 확정 및 병원 선택 필요)")
     @PostMapping("/{id}/close")
     public void closeDispatch(
-            @PathVariable Long id,
-            @CurrentParamedic Long paramedicId
+            @Parameter(description = "출동 ID") @PathVariable Long id,
+            @Parameter(hidden = true) @CurrentParamedic Long paramedicId
     ) {
         dispatchService.closeDispatch(id);
     }
