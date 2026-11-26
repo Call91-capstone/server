@@ -1,0 +1,150 @@
+package com.call91.patient.domain;
+
+import com.call91.dispatch.domain.Dispatch;
+import com.call91.global.common.BaseTimeEntity;
+import jakarta.persistence.*;
+
+import java.time.LocalDateTime;
+
+@Entity
+@Table(name = "patient_record")
+public class PatientRecord extends BaseTimeEntity {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @OneToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "dispatch_id", nullable = false, unique = true)
+    private Dispatch dispatch;
+
+    private Integer age;
+
+    @Column(length = 10)
+    private String sex;
+
+    @Column(name = "chief_complaint", length = 500)
+    private String chiefComplaint;
+
+    @Column(length = 100)
+    private String consciousness;
+
+    @Column(name = "vital_signs", columnDefinition = "jsonb")
+    private String vitalSigns;
+
+    @Column(name = "cpr_in_progress")
+    private Boolean cprInProgress;
+
+    @Column(length = 500)
+    private String medications;
+
+    @Column(name = "surgery_history", length = 500)
+    private String surgeryHistory;
+
+    @Column(name = "onset_at")
+    private LocalDateTime onsetAt;
+
+    @Column(name = "raw_transcript", columnDefinition = "TEXT")
+    private String rawTranscript;
+
+    @Column(name = "ai_extracted", columnDefinition = "jsonb")
+    private String aiExtracted;
+
+    @Column(name = "missing_items", columnDefinition = "jsonb")
+    private String missingItems;
+
+    @Column(nullable = false)
+    private Boolean confirmed = false;
+
+    protected PatientRecord() {
+    }
+
+    public PatientRecord(Dispatch dispatch) {
+        this.dispatch = dispatch;
+        this.confirmed = false;
+    }
+
+    public Long getId() {
+        return id;
+    }
+
+    public Dispatch getDispatch() {
+        return dispatch;
+    }
+
+    public Integer getAge() {
+        return age;
+    }
+
+    public String getSex() {
+        return sex;
+    }
+
+    public String getChiefComplaint() {
+        return chiefComplaint;
+    }
+
+    public String getConsciousness() {
+        return consciousness;
+    }
+
+    public String getVitalSigns() {
+        return vitalSigns;
+    }
+
+    public Boolean getCprInProgress() {
+        return cprInProgress;
+    }
+
+    public String getMedications() {
+        return medications;
+    }
+
+    public String getSurgeryHistory() {
+        return surgeryHistory;
+    }
+
+    public LocalDateTime getOnsetAt() {
+        return onsetAt;
+    }
+
+    public String getRawTranscript() {
+        return rawTranscript;
+    }
+
+    public String getAiExtracted() {
+        return aiExtracted;
+    }
+
+    public String getMissingItems() {
+        return missingItems;
+    }
+
+    public Boolean isConfirmed() {
+        return confirmed;
+    }
+
+    public void updateFromAiExtraction(String rawTranscript, String aiExtracted, String missingItems) {
+        this.rawTranscript = rawTranscript;
+        this.aiExtracted = aiExtracted;
+        this.missingItems = missingItems;
+    }
+
+    public void updatePatientInfo(Integer age, String sex, String chiefComplaint, String consciousness,
+                                   String vitalSigns, Boolean cprInProgress, String medications,
+                                   String surgeryHistory, LocalDateTime onsetAt) {
+        this.age = age;
+        this.sex = sex;
+        this.chiefComplaint = chiefComplaint;
+        this.consciousness = consciousness;
+        this.vitalSigns = vitalSigns;
+        this.cprInProgress = cprInProgress;
+        this.medications = medications;
+        this.surgeryHistory = surgeryHistory;
+        this.onsetAt = onsetAt;
+    }
+
+    public void confirm() {
+        this.confirmed = true;
+    }
+}

@@ -1,10 +1,10 @@
-package Call.com.Backend;
+package com.call91;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 
 @SpringBootTest
-class BackendApplicationTests {
+class Call91ApplicationTests {
 
 	@Test
 	void contextLoads() {

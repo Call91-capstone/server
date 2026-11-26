@@ -16,7 +16,7 @@
 | 저장소 | 스택 | 책임 |
 |---|---|---|
 | App | React Native (Expo) | 음성 녹음, GPS, 4단계 화면 (음성 호출 → 병원 호출 → 병원 선택 → 이송) |
-| **Server (이 저장소)** | Spring Boot 3 / Java 21 / PostgreSQL (인증 없음, 시연용) | 병원 후보 계산, KTAS 묶음 호출 스케줄, 호출 상태 머신, 기록 저장, 실시간 푸시 |
+| **Server (이 저장소)** | Spring Boot 4.2 / Java 17 / PostgreSQL 16 (인증 없음, 시연용) | 병원 후보 계산, KTAS 묶음 호출 스케줄, 호출 상태 머신, 기록 저장, 실시간 푸시 |
 | AI | Python (학교 H100) | 음성 → 항목 추출, 빠진 항목 되묻기, 병원 통화 대본·TTS, 응답 4종 분류 |
 
 시연은 학교망 안에서 팀원 폰을 병원으로 쓴다. 실제 병원 번호로는 발신하지 않는다.
@@ -29,7 +29,7 @@
 Backend/
 ├── build.gradle
 ├── settings.gradle
-├── docker-compose.yml                  # 로컬 PostgreSQL
+├── compose.yaml                        # 로컬 PostgreSQL
 ├── README.md
 └── src/
     ├── main/
@@ -334,3 +334,65 @@ POST /internal/ai/call-result
 - 문자 요약 전송 경로: 학교망은 외부 전화망 연동이 어려우므로 시연에서는 병원 앱 푸시로 대체 (가정)
 - 도착 기록(`/arrival`)은 선택된 병원의 담당자만 가능하도록 검증 (가정)
 - 소송 보호·인력 보충은 제도 과제로 제언하며 서버 구현 범위에 넣지 않음
+
+## 8. 현재 개발 환경 설정 (2026-11-24)
+
+### 기술 스택
+- **Spring Boot**: 4.2.0
+- **Java**: 17 (OpenJDK)
+- **Database**: PostgreSQL 16-alpine
+- **Build Tool**: Gradle 9.9.2
+- **Package**: com.call91
+
+### 로컬 데이터베이스 설정
+```yaml
+# compose.yaml
+Database: call91
+Username: call91
+Password: call91dev
+Port: 5432
+```
+
+### 주요 의존성
+- spring-boot-starter-web (REST API)
+- spring-boot-starter-data-jpa (ORM)
+- spring-boot-starter-websocket (실시간 푸시)
+- spring-boot-starter-webflux (AI 서버 HTTP 클라이언트)
+- spring-boot-starter-validation (입력 검증)
+- postgresql (JDBC Driver)
+- flyway-core, flyway-database-postgresql (DB 마이그레이션)
+
+### 실행 방법
+```bash
+# PostgreSQL 컨테이너 시작
+docker compose up -d
+
+# 애플리케이션 빌드
+./gradlew clean build
+
+# 애플리케이션 실행
+./gradlew bootRun
+# 또는
+java -jar build/libs/Backend-0.0.1-SNAPSHOT.jar
+```
+
+### application.yml 주요 설정
+```yaml
+server:
+  port: 8080
+
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/call91
+    username: call91
+    password: call91dev
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: true
+
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+```
