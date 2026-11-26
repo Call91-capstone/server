@@ -8,6 +8,7 @@ import com.call91.hospital.domain.Hospital;
  */
 public class HospitalCandidate {
 
+    private final Hospital hospital;
     private final Long hospitalId;
     private final String name;
     private final String address;
@@ -18,6 +19,7 @@ public class HospitalCandidate {
     private final Integer etaMin;
 
     public HospitalCandidate(Hospital hospital, Double distanceKm, Integer etaMin) {
+        this.hospital = hospital;
         this.hospitalId = hospital.getId();
         this.name = hospital.getName();
         this.address = hospital.getAddress();
@@ -26,6 +28,10 @@ public class HospitalCandidate {
         this.phone = hospital.getPhone();
         this.distanceKm = distanceKm;
         this.etaMin = etaMin;
+    }
+
+    public Hospital getHospital() {
+        return hospital;
     }
 
     public Long getHospitalId() {
