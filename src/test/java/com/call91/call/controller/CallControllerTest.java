@@ -46,5 +46,51 @@ class CallControllerTest extends IntegrationTestBase {
                 .andExpect(jsonPath("$").isArray());
     }
 
-    // TODO: 병원 선택 테스트는 복잡한 비즈니스 로직 필요 (ACCEPTED 상태 검증 등)
+    @Test
+    @DisplayName("직접 전화를 시작한다")
+    void shouldStartDirectCall_successfully() throws Exception {
+        // given - 출동 생성
+        CreateDispatchRequest createReq = TestFixtures.createDispatchRequest();
+        String createResponse = mockMvc.perform(post("/api/dispatches")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(createReq)))
+                .andReturn().getResponse().getContentAsString();
+
+        Long dispatchId = objectMapper.readTree(createResponse).get("id").asLong();
+
+        // given - 병원 호출 생성
+        var dispatch = dispatchRepository.findById(dispatchId).get();
+        var hospital = hospitalRepository.findById(1L).get();
+        var hospitalCall = new com.call91.call.domain.HospitalCall(
+                dispatch, hospital, 1, 5.0, 15, null
+        );
+        hospitalCallRepository.save(hospitalCall);
+
+        // when & then - 직접 전화
+        mockMvc.perform(post("/api/calls/" + hospitalCall.getId() + "/direct")
+                        .header(PARAMEDIC_HEADER, "1"))
+                .andDo(print())
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("전체 호출을 취소한다")
+    void shouldCancelAllCalls_successfully() throws Exception {
+        // given - 출동 생성
+        CreateDispatchRequest createReq = TestFixtures.createDispatchRequest();
+        String createResponse = mockMvc.perform(post("/api/dispatches")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(createReq)))
+                .andReturn().getResponse().getContentAsString();
+
+        Long dispatchId = objectMapper.readTree(createResponse).get("id").asLong();
+
+        // when & then - 전체 호출 취소
+        mockMvc.perform(delete("/api/dispatches/" + dispatchId + "/calls")
+                        .header(PARAMEDIC_HEADER, "1"))
+                .andDo(print())
+                .andExpect(status().isOk());
+    }
 }
