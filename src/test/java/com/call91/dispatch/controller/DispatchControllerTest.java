@@ -31,6 +31,12 @@ class DispatchControllerTest extends IntegrationTestBase {
     @Autowired
     private DispatchRepository dispatchRepository;
 
+    @Autowired
+    private com.call91.dispatch.service.DispatchService dispatchService;
+
+    @Autowired
+    private com.call91.patient.service.PatientService patientService;
+
     @Test
     @DisplayName("출동을 성공적으로 생성한다")
     void shouldCreateDispatch_successfully() throws Exception {
@@ -286,4 +292,7 @@ class DispatchControllerTest extends IntegrationTestBase {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("D004"));
     }
+
+    // TODO: 출동 종료 성공 케이스는 Patient API 작업 후 E2E 테스트에서 추가
+    // PatientRecord JSONB 필드 문제로 단순 테스트로는 복잡함
 }
