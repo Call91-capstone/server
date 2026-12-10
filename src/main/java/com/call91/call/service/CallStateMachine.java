@@ -10,6 +10,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.EnumSet;
 import java.util.Map;
 import java.util.Set;
@@ -24,6 +26,9 @@ import java.util.Set;
 public class CallStateMachine {
 
     private static final Logger log = LoggerFactory.getLogger(CallStateMachine.class);
+
+    // AI가 의사 확인 중 180초 뒤 NO_ANSWER를 보내므로 같은 값으로 맞춘다 (직접 전화 결과도 동일)
+    public static final Duration DOCTOR_CHECKING_WAIT = Duration.ofSeconds(180);
 
     private final HospitalCallRepository hospitalCallRepository;
     private final CallEventRepository callEventRepository;
@@ -133,8 +138,11 @@ public class CallStateMachine {
             case SELECTED:
                 hospitalCall.select();
                 break;
+            case DOCTOR_CHECKING:
+                hospitalCall.doctorChecking(LocalDateTime.now().plus(DOCTOR_CHECKING_WAIT));
+                break;
             default:
-                // DIALING, DOCTOR_CHECKING은 별도 메서드에서 처리
+                // DIALING은 startDialing에서 처리 (caller 필요)
                 break;
         }
     }
@@ -167,25 +175,12 @@ public class CallStateMachine {
     }
 
     /**
-     * DOCTOR_CHECKING 상태로 전이
-     *
-     * @param hospitalCall 병원 호출
-     * @param reason 전이 사유
+     * AI 발신 요청이 실패한 호출을 NO_ANSWER로 끝낸다 (콜백이 오지 않아 DIALING에 남는 것 방지)
+     * - 별도 스레드에서 불리므로 엔티티 대신 ID로 다시 조회한다
      */
-    public void startDoctorChecking(HospitalCall hospitalCall, CallEventReason reason) {
-        HospitalCallStatus fromStatus = hospitalCall.getStatus();
-
-        if (!canTransition(fromStatus, HospitalCallStatus.DOCTOR_CHECKING)) {
-            throw new BusinessException(ErrorCode.INVALID_CALL_STATUS_TRANSITION,
-                    String.format("DOCTOR_CHECKING으로 전이할 수 없습니다: %s", fromStatus));
-        }
-
-        // wait_until은 호출하는 쪽에서 설정
-        // hospitalCall.doctorChecking(waitUntil) 형태로 호출
-
-        CallEvent event = new CallEvent(hospitalCall, fromStatus, HospitalCallStatus.DOCTOR_CHECKING, reason);
-        callEventRepository.save(event);
-
-        log.info("Call status changed to DOCTOR_CHECKING: callId={}", hospitalCall.getId());
+    public void failAiDialing(Long callId) {
+        hospitalCallRepository.findById(callId)
+                .filter(call -> call.getStatus() == HospitalCallStatus.DIALING && call.getCaller() == CallCaller.AI)
+                .ifPresent(call -> transition(call, HospitalCallStatus.NO_ANSWER, CallEventReason.AI_CALL_FAILED));
     }
 }

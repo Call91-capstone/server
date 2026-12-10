@@ -13,8 +13,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDateTime;
-
 /**
  * 직접 전화 서비스
  * - AI 발신 중단
@@ -103,10 +101,8 @@ public class DirectCallService {
                 break;
 
             case DOCTOR_CHECKING:
-                // 의사 확인 대기 시간 설정 (5분)
-                LocalDateTime waitUntil = LocalDateTime.now().plusMinutes(5);
-                hospitalCall.doctorChecking(waitUntil);
-                callStateMachine.startDoctorChecking(hospitalCall, CallEventReason.PARAMEDIC_RESULT);
+                callStateMachine.transition(hospitalCall, HospitalCallStatus.DOCTOR_CHECKING,
+                        CallEventReason.PARAMEDIC_RESULT);
                 break;
 
             default:

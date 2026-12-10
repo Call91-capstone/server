@@ -10,6 +10,7 @@ public enum ErrorCode {
     INTERNAL_SERVER_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "C003", "서버 내부 오류가 발생했습니다."),
     INVALID_TYPE_VALUE(HttpStatus.BAD_REQUEST, "C004", "입력 타입이 올바르지 않습니다."),
     ENTITY_NOT_FOUND(HttpStatus.NOT_FOUND, "C005", "요청한 리소스를 찾을 수 없습니다."),
+    CONCURRENT_UPDATE(HttpStatus.CONFLICT, "C006", "다른 요청이 먼저 상태를 바꿨습니다. 다시 시도해 주세요."),
 
     // Team & Paramedic
     TEAM_NOT_FOUND(HttpStatus.NOT_FOUND, "T001", "구급대를 찾을 수 없습니다."),

@@ -1,7 +1,5 @@
 package com.call91.call.service;
 
-import com.call91.ai.AiClient;
-import com.call91.ai.dto.CallRequest;
 import com.call91.call.domain.*;
 import com.call91.call.repository.CallPolicyRepository;
 import com.call91.call.repository.HospitalCallRepository;
@@ -10,28 +8,25 @@ import com.call91.dispatch.domain.DispatchStatus;
 import com.call91.dispatch.repository.DispatchRepository;
 import com.call91.patient.domain.PatientRecord;
 import com.call91.patient.repository.PatientRecordRepository;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 병원 호출 스케줄러
  * - 간격마다 추가 호출 (30초/60초)
  * - DOCTOR_CHECKING 타임아웃 체크
  * - 첫 ACCEPTED 발생 시 추가 호출 중단
+ * - 출동·호출 하나마다 트랜잭션을 따로 쓴다. 하나가 실패해도 나머지는 커밋되고, 실패한 것은 다음 주기에 다시 본다
  */
 @Service
-@Transactional
 public class CallScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(CallScheduler.class);
@@ -42,8 +37,11 @@ public class CallScheduler {
     private final PatientRecordRepository patientRecordRepository;
     private final CallPlanner callPlanner;
     private final CallStateMachine callStateMachine;
-    private final AiClient aiClient;
-    private final ObjectMapper objectMapper;
+    private final CallService callService;
+    private final TransactionTemplate transactionTemplate;
+
+    // AI 무응답 40초 + 수락 재확인 20초 + 여유. 넘으면 AI 콜백이 사라진 것으로 본다 (AI 재시작 등)
+    static final Duration DIALING_TIMEOUT = Duration.ofSeconds(90);
 
     public CallScheduler(DispatchRepository dispatchRepository,
                         HospitalCallRepository hospitalCallRepository,
@@ -51,16 +49,24 @@ public class CallScheduler {
                         PatientRecordRepository patientRecordRepository,
                         CallPlanner callPlanner,
                         CallStateMachine callStateMachine,
-                        AiClient aiClient,
-                        ObjectMapper objectMapper) {
+                        CallService callService,
+                        PlatformTransactionManager transactionManager) {
         this.dispatchRepository = dispatchRepository;
         this.hospitalCallRepository = hospitalCallRepository;
         this.callPolicyRepository = callPolicyRepository;
         this.patientRecordRepository = patientRecordRepository;
         this.callPlanner = callPlanner;
         this.callStateMachine = callStateMachine;
-        this.aiClient = aiClient;
-        this.objectMapper = objectMapper;
+        this.callService = callService;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+    }
+
+    private void inOwnTransaction(String what, Runnable work) {
+        try {
+            transactionTemplate.executeWithoutResult(status -> work.run());
+        } catch (RuntimeException e) {
+            log.error("Scheduler step failed ({}): {}", what, e.getMessage(), e);
+        }
     }
 
     /**
@@ -71,6 +77,7 @@ public class CallScheduler {
     public void scheduledCheck() {
         checkAndExpandCalls();
         checkDoctorCheckingTimeout();
+        checkDialingTimeout();
     }
 
     /**
@@ -83,12 +90,9 @@ public class CallScheduler {
         List<Dispatch> callingDispatches = dispatchRepository.findByStatus(DispatchStatus.CALLING);
 
         for (Dispatch dispatch : callingDispatches) {
-            try {
-                processDispatchCalls(dispatch);
-            } catch (Exception e) {
-                log.error("Failed to process dispatch calls: dispatchId={}, error={}",
-                        dispatch.getId(), e.getMessage(), e);
-            }
+            Long dispatchId = dispatch.getId();
+            inOwnTransaction("expand dispatchId=" + dispatchId,
+                    () -> dispatchRepository.findById(dispatchId).ifPresent(this::processDispatchCalls));
         }
     }
 
@@ -149,7 +153,7 @@ public class CallScheduler {
 
                 if (patientRecord != null) {
                     // AI 발신 시작
-                    startAiCalls(newCalls, patientRecord);
+                    callService.startAiCalls(newCalls, patientRecord);
                 }
 
                 log.info("Calls expanded: dispatchId={}, addCount={}",
@@ -163,71 +167,37 @@ public class CallScheduler {
      * - waitUntil 시간 초과 시 NO_ANSWER로 전이
      */
     public void checkDoctorCheckingTimeout() {
-        List<HospitalCall> doctorCheckingCalls = hospitalCallRepository.findByDispatchIdAndStatusIn(
-                null,
-                List.of(HospitalCallStatus.DOCTOR_CHECKING)
-        );
-
         LocalDateTime now = LocalDateTime.now();
 
-        for (HospitalCall call : doctorCheckingCalls) {
-            try {
-                if (call.getWaitUntil() != null && now.isAfter(call.getWaitUntil())) {
-                    callStateMachine.transition(call, HospitalCallStatus.NO_ANSWER,
-                            CallEventReason.TIMEOUT);
-
-                    log.info("DOCTOR_CHECKING timeout: callId={}, hospitalName={}",
-                            call.getId(), call.getHospital().getName());
-                }
-            } catch (Exception e) {
-                log.error("Failed to handle timeout: callId={}, error={}",
-                        call.getId(), e.getMessage());
+        for (HospitalCall call : hospitalCallRepository.findByStatus(HospitalCallStatus.DOCTOR_CHECKING)) {
+            if (call.getWaitUntil() != null && now.isAfter(call.getWaitUntil())) {
+                timeOut(call.getId(), HospitalCallStatus.DOCTOR_CHECKING);
             }
         }
     }
 
     /**
-     * AI 발신 시작
+     * DIALING 안전장치: AI가 건 호출이 DIALING_TIMEOUT 넘게 콜백이 없으면 NO_ANSWER로 전이
+     * - 대원 직접 전화(PARAMEDIC)는 대원이 결과를 기록하므로 제외
      */
-    private void startAiCalls(List<HospitalCall> hospitalCalls, PatientRecord patientRecord) {
-        List<Mono<Void>> aiCalls = hospitalCalls.stream()
-                .map(call -> {
-                    // DIALING 상태로 전이
-                    callStateMachine.startDialing(call, CallCaller.AI);
+    public void checkDialingTimeout() {
+        LocalDateTime deadline = LocalDateTime.now().minus(DIALING_TIMEOUT);
 
-                    // AI 발신 요청
-                    CallRequest request = createCallRequest(call, patientRecord);
-                    return aiClient.makeCall(request)
-                            .doOnError(e -> log.error("AI call failed: callId={}, error={}",
-                                    call.getId(), e.getMessage()))
-                            .onErrorResume(e -> Mono.empty());
-                })
-                .toList();
-
-        Flux.merge(aiCalls).subscribe();
+        for (HospitalCall call : hospitalCallRepository.findByStatus(HospitalCallStatus.DIALING)) {
+            if (call.getCaller() == CallCaller.AI && call.getCalledAt() != null
+                    && call.getCalledAt().isBefore(deadline)) {
+                timeOut(call.getId(), HospitalCallStatus.DIALING);
+            }
+        }
     }
 
-    /**
-     * AI 발신 요청 생성
-     */
-    private CallRequest createCallRequest(HospitalCall hospitalCall, PatientRecord patientRecord) {
-        ObjectNode scriptNode = objectMapper.createObjectNode();
-        scriptNode.put("ktasLevel", hospitalCall.getDispatch().getKtasLevel());
-        scriptNode.put("age", patientRecord.getAge());
-        scriptNode.put("sex", patientRecord.getSex());
-        scriptNode.put("chiefComplaint", patientRecord.getChiefComplaint());
-        scriptNode.put("consciousness", patientRecord.getConsciousness());
-        scriptNode.put("vitalSigns", patientRecord.getVitalSigns());
-        scriptNode.put("cprInProgress", patientRecord.getCprInProgress());
-
-        // ObjectNode를 Map으로 변환
-        @SuppressWarnings("unchecked")
-        Map<String, Object> script = objectMapper.convertValue(scriptNode, Map.class);
-
-        return new CallRequest(
-                hospitalCall.getId(),
-                hospitalCall.getHospital().getPhone(),
-                script
-        );
+    // 조회한 뒤 콜백이 먼저 상태를 바꿨을 수 있으므로, 새 트랜잭션에서 다시 읽고 상태가 그대로일 때만 바꾼다
+    private void timeOut(Long callId, HospitalCallStatus expected) {
+        inOwnTransaction("timeout callId=" + callId, () -> hospitalCallRepository.findById(callId)
+                .filter(call -> call.getStatus() == expected)
+                .ifPresent(call -> {
+                    callStateMachine.transition(call, HospitalCallStatus.NO_ANSWER, CallEventReason.TIMEOUT);
+                    log.info("{} timeout: callId={}", expected, callId);
+                }));
     }
 }

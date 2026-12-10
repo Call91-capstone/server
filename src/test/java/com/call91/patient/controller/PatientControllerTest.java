@@ -9,9 +9,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultHandlers.print;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -69,7 +71,7 @@ class PatientControllerTest extends IntegrationTestBase {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ktasLevel").value(2))
                 .andExpect(jsonPath("$.category").value("CARDIAC_ARREST"))
-                .andExpect(jsonPath("$.missingItems").isArray());
+                .andExpect(jsonPath("$.missing").isArray());
     }
 
     @Test
@@ -96,5 +98,53 @@ class PatientControllerTest extends IntegrationTestBase {
                         .content(objectMapper.writeValueAsString(voiceReq)))
                 .andDo(print())
                 .andExpect(status().is5xxServerError());
+    }
+
+    private Long createDispatch() throws Exception {
+        String body = mockMvc.perform(post("/api/dispatches")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(TestFixtures.createDispatchRequest())))
+                .andReturn().getResponse().getContentAsString();
+        return objectMapper.readTree(body).get("id").asLong();
+    }
+
+    @Test
+    @DisplayName("녹음 파일을 올리면 AI /extract/audio로 WAV 그대로 넘기고 인식 글자를 돌려준다")
+    void shouldUploadVoiceAudio_successfully() throws Exception {
+        Long dispatchId = createDispatch();
+        mockAiServer.enqueueExtractAudioSuccess(1, "CARDIAC_ARREST", "70대 남자 의식 없음");
+        byte[] wav = {'R', 'I', 'F', 'F', 0, 0, 0, 0};
+
+        mockMvc.perform(multipart("/api/dispatches/" + dispatchId + "/voice")
+                        .file(new MockMultipartFile("audio", "voice.wav", "audio/wav", wav))
+                        .header(PARAMEDIC_HEADER, "1"))
+                .andDo(print())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ktasLevel").value(1))
+                .andExpect(jsonPath("$.transcript").value("70대 남자 의식 없음"))
+                .andExpect(jsonPath("$.questions[0]").value("복용 중인 약이 있나요?"));
+
+        okhttp3.mockwebserver.RecordedRequest request;
+        do {
+            request = mockAiServer.takeRequest(5);
+        } while (request != null && !"/extract/audio".equals(request.getPath()));
+        assertThat(request).isNotNull();
+        assertThat(request.getHeader("Content-Type")).isEqualTo("audio/wav");
+        assertThat(request.getBody().readByteArray()).isEqualTo(wav);
+        assertThat(patientRecordRepository.findByDispatchId(dispatchId).get().getRawTranscript())
+                .isEqualTo("70대 남자 의식 없음");
+    }
+
+    @Test
+    @DisplayName("AI 음성 인식이 꺼져 있으면(503) 글자 입력 안내와 함께 503을 반환한다")
+    void shouldReturn503_whenAiSttDisabled() throws Exception {
+        Long dispatchId = createDispatch();
+        mockAiServer.enqueueError(503);
+
+        mockMvc.perform(multipart("/api/dispatches/" + dispatchId + "/voice")
+                        .file(new MockMultipartFile("audio", "voice.wav", "audio/wav", new byte[]{1}))
+                        .header(PARAMEDIC_HEADER, "1"))
+                .andExpect(status().isServiceUnavailable());
     }
 }

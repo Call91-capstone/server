@@ -7,7 +7,10 @@ import com.call91.global.error.BusinessException;
 import com.call91.global.error.ErrorCode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
@@ -49,8 +52,41 @@ public class AiClient {
                 .doOnSuccess(response -> log.info("AI extraction successful: ktasLevel={}, category={}",
                         response.ktasLevel(), response.category()))
                 .doOnError(error -> log.error("AI extraction failed: {}", error.getMessage()))
-                .onErrorMap(e -> new BusinessException(ErrorCode.AI_EXTRACTION_FAILED,
-                        "환자 정보 추출에 실패했습니다: " + e.getMessage()));
+                .onErrorMap(AiClient::extractionError);
+    }
+
+    // AI가 입력을 거부(4xx)하면 400, AI 서버 오류·무응답이면 503
+    private static BusinessException extractionError(Throwable e) {
+        if (e instanceof WebClientResponseException w && w.getStatusCode().is4xxClientError()) {
+            return new BusinessException(ErrorCode.AI_EXTRACTION_FAILED,
+                    "환자 정보 추출에 실패했습니다: " + e.getMessage());
+        }
+        return new BusinessException(ErrorCode.AI_SERVER_ERROR,
+                "AI 서버 오류로 환자 정보를 추출하지 못했습니다: " + e.getMessage());
+    }
+
+    /**
+     * 녹음 파일에서 환자 정보 추출 (AI가 음성 인식 후 /extract와 같은 결과 + transcript)
+     *
+     * @param audio WAV 녹음 바이트
+     * @return AI 추출 결과
+     */
+    public Mono<ExtractResponse> extractFromAudio(byte[] audio) {
+        return aiWebClient.post()
+                .uri("/extract/audio")
+                .contentType(MediaType.parseMediaType("audio/wav")) // 기본 헤더 application/json 덮어쓰기
+                .bodyValue(audio)
+                .retrieve()
+                .bodyToMono(ExtractResponse.class)
+                .timeout(TIMEOUT)
+                .doOnSuccess(response -> log.info("AI audio extraction successful: ktasLevel={}, category={}",
+                        response.ktasLevel(), response.category()))
+                .doOnError(error -> log.error("AI audio extraction failed: {}", error.getMessage()))
+                .onErrorMap(e -> e instanceof WebClientResponseException w
+                                && w.getStatusCode().value() == HttpStatus.SERVICE_UNAVAILABLE.value()
+                        ? new BusinessException(ErrorCode.AI_SERVER_ERROR,
+                                "AI 음성 인식을 사용할 수 없습니다. 글자로 입력해 주세요.")
+                        : extractionError(e));
     }
 
     /**

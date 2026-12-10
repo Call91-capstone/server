@@ -2,6 +2,7 @@ package com.call91.global.error;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.BindException;
@@ -81,6 +82,16 @@ public class GlobalExceptionHandler {
         logger.error("HttpRequestMethodNotSupportedException: {}", e.getMessage());
         ErrorResponse response = ErrorResponse.of(ErrorCode.METHOD_NOT_ALLOWED);
         return new ResponseEntity<>(response, HttpStatus.METHOD_NOT_ALLOWED);
+    }
+
+    /**
+     * 동시 갱신 충돌 (HospitalCall @Version). 다시 보내면 바뀐 상태 기준으로 처리된다 (AI 콜백은 재전송)
+     */
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    protected ResponseEntity<ErrorResponse> handleOptimisticLockingFailure(OptimisticLockingFailureException e) {
+        logger.warn("Concurrent update conflict: {}", e.getMessage());
+        ErrorResponse response = ErrorResponse.of(ErrorCode.CONCURRENT_UPDATE);
+        return new ResponseEntity<>(response, HttpStatus.CONFLICT);
     }
 
     /**

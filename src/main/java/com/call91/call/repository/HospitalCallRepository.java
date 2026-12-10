@@ -15,4 +15,6 @@ public interface HospitalCallRepository extends JpaRepository<HospitalCall, Long
     List<HospitalCall> findByDispatchIdAndStatusIn(Long dispatchId, List<HospitalCallStatus> statuses);
 
     List<HospitalCall> findByDispatchIdOrderBySequenceNoAsc(Long dispatchId);
+
+    List<HospitalCall> findByStatus(HospitalCallStatus status);
 }

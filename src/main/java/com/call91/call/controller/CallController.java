@@ -7,7 +7,6 @@ import com.call91.call.dto.SelectHospitalRequest;
 import com.call91.call.service.CallService;
 import com.call91.call.service.DirectCallService;
 import com.call91.dispatch.domain.DispatchCallMode;
-import com.call91.dispatch.service.DispatchService;
 import com.call91.global.web.CurrentParamedic;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -24,14 +23,11 @@ public class CallController {
 
     private final CallService callService;
     private final DirectCallService directCallService;
-    private final DispatchService dispatchService;
 
     public CallController(CallService callService,
-                         DirectCallService directCallService,
-                         DispatchService dispatchService) {
+                         DirectCallService directCallService) {
         this.callService = callService;
         this.directCallService = directCallService;
-        this.dispatchService = dispatchService;
     }
 
     @Operation(summary = "병원 호출 시작", description = "KTAS 정책에 따라 병원 호출을 시작합니다")
@@ -119,7 +115,6 @@ public class CallController {
             @CurrentParamedic Long paramedicId,
             @Valid @RequestBody SelectHospitalRequest request
     ) {
-        HospitalCall selectedCall = callService.getCall(request.hospitalCallId());
-        dispatchService.selectHospital(dispatchId, selectedCall.getHospital().getId());
+        callService.selectHospital(dispatchId, request.hospitalCallId());
     }
 }

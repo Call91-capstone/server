@@ -10,6 +10,7 @@ import com.call91.call.repository.HospitalCallRepository;
 import com.call91.dispatch.domain.Dispatch;
 import com.call91.dispatch.domain.DispatchCallMode;
 import com.call91.dispatch.repository.DispatchRepository;
+import com.call91.dispatch.service.DispatchService;
 import com.call91.global.error.BusinessException;
 import com.call91.global.error.ErrorCode;
 import com.call91.patient.domain.PatientRecord;
@@ -20,12 +21,17 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 병원 호출 서비스
@@ -46,6 +52,12 @@ public class CallService {
     private final CallStateMachine callStateMachine;
     private final AiClient aiClient;
     private final ObjectMapper objectMapper;
+    private final DispatchService dispatchService;
+
+    // 아직 끝나지 않은 호출 (취소 대상)
+    private static final Set<HospitalCallStatus> OPEN_STATUSES = EnumSet.of(
+            HospitalCallStatus.QUEUED, HospitalCallStatus.DIALING,
+            HospitalCallStatus.DOCTOR_CHECKING, HospitalCallStatus.ACCEPTED);
 
     public CallService(DispatchRepository dispatchRepository,
                       HospitalCallRepository hospitalCallRepository,
@@ -53,7 +65,8 @@ public class CallService {
                       CallPlanner callPlanner,
                       CallStateMachine callStateMachine,
                       AiClient aiClient,
-                      ObjectMapper objectMapper) {
+                      ObjectMapper objectMapper,
+                      DispatchService dispatchService) {
         this.dispatchRepository = dispatchRepository;
         this.hospitalCallRepository = hospitalCallRepository;
         this.patientRecordRepository = patientRecordRepository;
@@ -61,6 +74,7 @@ public class CallService {
         this.callStateMachine = callStateMachine;
         this.aiClient = aiClient;
         this.objectMapper = objectMapper;
+        this.dispatchService = dispatchService;
     }
 
     /**
@@ -98,28 +112,41 @@ public class CallService {
     }
 
     /**
-     * AI 발신 시작
+     * AI 발신 시작 (CallScheduler 추가 호출도 이 메서드를 쓴다)
+     * - DIALING 전이는 지금, AI 요청은 커밋 후에 보낸다 (커밋 전 콜백·실패 처리가 DIALING을 못 보는 경쟁 방지)
+     * - 요청 실패 시 NO_ANSWER로 끝내 DIALING에 남지 않게 한다
      *
      * @param hospitalCalls 호출 목록
      * @param patientRecord 환자 정보
      */
-    private void startAiCalls(List<HospitalCall> hospitalCalls, PatientRecord patientRecord) {
-        List<Mono<Void>> aiCalls = hospitalCalls.stream()
+    public void startAiCalls(List<HospitalCall> hospitalCalls, PatientRecord patientRecord) {
+        List<CallRequest> requests = hospitalCalls.stream()
                 .map(call -> {
-                    // DIALING 상태로 전이
                     callStateMachine.startDialing(call, CallCaller.AI);
-
-                    // AI 발신 요청
-                    CallRequest request = createCallRequest(call, patientRecord);
-                    return aiClient.makeCall(request)
-                            .doOnError(e -> log.error("AI call failed: callId={}, error={}",
-                                    call.getId(), e.getMessage()))
-                            .onErrorResume(e -> Mono.empty()); // 실패해도 계속 진행
+                    return createCallRequest(call, patientRecord);
                 })
                 .toList();
 
-        // 병렬로 모든 AI 발신 실행
-        Flux.merge(aiCalls).subscribe();
+        runAfterCommit(() -> requests.forEach(request -> aiClient.makeCall(request)
+                .onErrorResume(e -> Mono.fromRunnable(() -> callStateMachine.failAiDialing(request.callId()))
+                        .subscribeOn(Schedulers.boundedElastic()) // JPA 작업을 네트워크 스레드에서 하지 않음
+                        .then())
+                // 실패 처리 중 콜백과 겹치면(낙관적 잠금) 콜백이 이긴 것이므로 경고만 남긴다
+                .subscribe(null, e -> log.warn("AI call failure handling skipped: callId={}, error={}",
+                        request.callId(), e.getMessage()))));
+    }
+
+    private static void runAfterCommit(Runnable action) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                action.run();
+            }
+        });
     }
 
     /**
@@ -132,6 +159,9 @@ public class CallService {
     private CallRequest createCallRequest(HospitalCall hospitalCall, PatientRecord patientRecord) {
         ObjectNode scriptNode = objectMapper.createObjectNode();
         scriptNode.put("ktasLevel", hospitalCall.getDispatch().getKtasLevel());
+        if (hospitalCall.getDispatch().getEmergencyCategory() != null) {
+            scriptNode.put("category", hospitalCall.getDispatch().getEmergencyCategory().name());
+        }
         scriptNode.put("age", patientRecord.getAge());
         scriptNode.put("sex", patientRecord.getSex());
         scriptNode.put("chiefComplaint", patientRecord.getChiefComplaint());
@@ -174,34 +204,52 @@ public class CallService {
      * @param dispatchId 출동 ID
      */
     public void cancelAllCalls(Long dispatchId) {
-        List<HospitalCall> calls = hospitalCallRepository.findByDispatchId(dispatchId);
+        cancelOpenCalls(dispatchId, CallEventReason.USER_CANCEL);
+        log.info("All calls cancelled: dispatchId={}", dispatchId);
+    }
 
-        // AI 발신 중단 요청
-        List<Mono<Void>> cancelRequests = calls.stream()
+    /**
+     * 병원 선택 (ACCEPTED 호출만 가능, 나머지 자동 취소)
+     *
+     * @param dispatchId 출동 ID
+     * @param callId 선택한 호출 ID
+     */
+    public void selectHospital(Long dispatchId, Long callId) {
+        HospitalCall selected = getCall(callId);
+
+        if (!selected.getDispatch().getId().equals(dispatchId)) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE, "해당 출동의 호출이 아닙니다.");
+        }
+        if (selected.getStatus() != HospitalCallStatus.ACCEPTED) {
+            throw new BusinessException(ErrorCode.INVALID_CALL_STATUS_TRANSITION,
+                    "수락(ACCEPTED)한 병원만 선택할 수 있습니다: " + selected.getStatus());
+        }
+
+        dispatchService.selectHospital(dispatchId, selected.getHospital().getId());
+        callStateMachine.transition(selected, HospitalCallStatus.SELECTED, CallEventReason.HOSPITAL_SELECTED);
+        cancelOpenCalls(dispatchId, CallEventReason.SELECT_OTHER);
+    }
+
+    /**
+     * 끝나지 않은 호출을 CANCELLED로 바꾸고, AI가 건 호출은 AI에 발신 중단을 보낸다
+     */
+    private void cancelOpenCalls(Long dispatchId, CallEventReason reason) {
+        List<HospitalCall> openCalls = hospitalCallRepository.findByDispatchIdAndStatusIn(
+                dispatchId, List.copyOf(OPEN_STATUSES));
+
+        // AI 발신 중단 요청 (수락했던 병원에도 보내야 AI가 취소 안내를 한다)
+        List<Mono<Void>> cancelRequests = openCalls.stream()
                 .filter(call -> call.getCaller() == CallCaller.AI)
-                .filter(call -> call.getStatus() == HospitalCallStatus.QUEUED ||
-                               call.getStatus() == HospitalCallStatus.DIALING ||
-                               call.getStatus() == HospitalCallStatus.DOCTOR_CHECKING)
                 .map(call -> aiClient.cancelCall(call.getId())
                         .doOnError(e -> log.error("AI cancel failed: callId={}", call.getId()))
                         .onErrorResume(e -> Mono.empty()))
                 .toList();
 
-        Flux.merge(cancelRequests).subscribe();
+        runAfterCommit(() -> Flux.merge(cancelRequests).subscribe()); // DB 취소가 확정된 뒤에만 AI에 알림
 
-        // 모든 호출을 CANCELLED 상태로 전이
-        for (HospitalCall call : calls) {
-            if (call.getStatus() != HospitalCallStatus.CANCELLED &&
-                call.getStatus() != HospitalCallStatus.SELECTED &&
-                call.getStatus() != HospitalCallStatus.REJECTED &&
-                call.getStatus() != HospitalCallStatus.NO_ANSWER) {
-
-                callStateMachine.transition(call, HospitalCallStatus.CANCELLED,
-                        CallEventReason.USER_CANCEL);
-            }
+        for (HospitalCall call : openCalls) {
+            callStateMachine.transition(call, HospitalCallStatus.CANCELLED, reason);
         }
-
-        log.info("All calls cancelled: dispatchId={}", dispatchId);
     }
 
     /**

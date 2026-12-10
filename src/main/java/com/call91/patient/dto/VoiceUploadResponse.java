@@ -8,6 +8,8 @@ public record VoiceUploadResponse(
         String category,
         Map<String, Object> items,
         List<String> missing,
-        List<String> warnings
+        List<String> warnings,
+        List<String> questions,
+        String transcript  // 확인 화면의 "이렇게 알아들었습니다"
 ) {
 }

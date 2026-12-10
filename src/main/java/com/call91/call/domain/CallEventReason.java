@@ -7,6 +7,8 @@ public enum CallEventReason {
     DIRECT_CALL("대원 직접 전화"),
     PARAMEDIC_RESULT("대원이 결과 기록"),
     SELECT_OTHER("다른 병원 선택"),
+    HOSPITAL_SELECTED("병원 선택"),
+    AI_CALL_FAILED("AI 발신 요청 실패"),
     USER_CANCEL("사용자 취소");
 
     private final String description;

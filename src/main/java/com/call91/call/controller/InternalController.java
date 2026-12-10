@@ -18,12 +18,24 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.EnumSet;
+import java.util.Set;
+
 @RestController
 @RequestMapping("/internal")
 @Transactional
 public class InternalController {
 
     private static final Logger log = LoggerFactory.getLogger(InternalController.class);
+
+    // AI가 콜백으로 보낼 수 있는 결과 (DIALING·CANCELLED·SELECTED는 Backend만 정한다)
+    private static final Set<HospitalCallStatus> AI_RESULTS = EnumSet.of(
+            HospitalCallStatus.ACCEPTED, HospitalCallStatus.REJECTED,
+            HospitalCallStatus.DOCTOR_CHECKING, HospitalCallStatus.NO_ANSWER);
+
+    private static final Set<HospitalCallStatus> FINISHED = EnumSet.of(
+            HospitalCallStatus.REJECTED, HospitalCallStatus.NO_ANSWER,
+            HospitalCallStatus.CANCELLED, HospitalCallStatus.SELECTED);
 
     private final HospitalCallRepository hospitalCallRepository;
     private final CallStateMachine callStateMachine;
@@ -48,6 +60,17 @@ public class InternalController {
 
         // 결과 문자열을 상태로 변환
         HospitalCallStatus toStatus = HospitalCallStatus.valueOf(callback.result());
+        if (!AI_RESULTS.contains(toStatus)) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE,
+                    "AI 콜백 결과는 ACCEPTED, REJECTED, DOCTOR_CHECKING, NO_ANSWER만 허용됩니다: " + toStatus);
+        }
+
+        // 이미 끝난 호출(취소·선택·Backend 시간 초과 등)에 늦게 도착한 콜백은 정상 상황이다 (오류로 보지 않음)
+        if (FINISHED.contains(call.getStatus())) {
+            log.warn("Late AI callback ignored: callId={}, status={}, result={}",
+                    call.getId(), call.getStatus(), toStatus);
+            return;
+        }
 
         // 상태 전이
         callStateMachine.transition(call, toStatus, CallEventReason.AI_RESULT);

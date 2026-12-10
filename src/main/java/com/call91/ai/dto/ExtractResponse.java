@@ -8,6 +8,8 @@ public record ExtractResponse(
         String category,
         List<String> warnings,
         Map<String, Object> items,
-        List<String> missing
+        List<String> missing,
+        List<String> questions,  // 빠진 항목 되묻기 문장
+        String transcript        // /extract/audio일 때만: AI가 알아들은 글자
 ) {
 }

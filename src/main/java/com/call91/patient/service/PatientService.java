@@ -55,8 +55,27 @@ public class PatientService {
         Dispatch dispatch = dispatchRepository.findById(dispatchId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.DISPATCH_NOT_FOUND));
 
-        // AI 서버에 항목 추출 요청
         ExtractResponse aiResponse = aiClient.extractPatientInfo(transcript).block();
+        return applyExtraction(dispatch, transcript, aiResponse);
+    }
+
+    /**
+     * 녹음 파일 처리 → AI 음성 인식·항목 추출 → PatientRecord 생성/업데이트
+     * - 녹음은 개인정보(목소리)라 저장하지 않고 AI로만 넘긴다
+     *
+     * @param dispatchId 출동 ID
+     * @param audio WAV 녹음 바이트
+     */
+    public VoiceUploadResponse processVoiceAudio(Long dispatchId, byte[] audio) {
+        Dispatch dispatch = dispatchRepository.findById(dispatchId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.DISPATCH_NOT_FOUND));
+
+        ExtractResponse aiResponse = aiClient.extractFromAudio(audio).block();
+        return applyExtraction(dispatch, aiResponse == null ? null : aiResponse.transcript(), aiResponse);
+    }
+
+    private VoiceUploadResponse applyExtraction(Dispatch dispatch, String transcript, ExtractResponse aiResponse) {
+        Long dispatchId = dispatch.getId();
 
         if (aiResponse == null) {
             throw new BusinessException(ErrorCode.AI_EXTRACTION_FAILED, "AI 응답이 없습니다.");
@@ -92,7 +111,9 @@ public class PatientService {
                 aiResponse.category(),
                 aiResponse.items(),
                 aiResponse.missing(),
-                aiResponse.warnings()
+                aiResponse.warnings(),
+                aiResponse.questions(),
+                transcript
         );
     }
 

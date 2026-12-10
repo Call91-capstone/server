@@ -67,6 +67,11 @@ public class HospitalCall extends BaseTimeEntity {
     @Column(name = "conveyed_info", columnDefinition = "TEXT")
     private String conveyedInfo;
 
+    // 동시 갱신 감지 (콜백·선택·시간 초과가 겹치면 나중 쪽이 실패하고 다시 읽는다)
+    // long(기본형)이어야 Spring Data가 새 엔티티를 id로 판단한다. Long이면 지연 프록시의 null 버전을 '새 것'으로 보고 delete를 건너뛴다
+    @Version
+    private long version;
+
     protected HospitalCall() {
     }
 

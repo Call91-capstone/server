@@ -1,0 +1,230 @@
+package com.call91.call;
+
+import com.call91.IntegrationTestBase;
+import com.call91.call.domain.CallCaller;
+import com.call91.call.domain.HospitalCall;
+import com.call91.call.domain.HospitalCallStatus;
+import com.call91.call.service.CallScheduler;
+import com.call91.call.service.CallStateMachine;
+import com.call91.dispatch.domain.Dispatch;
+import com.call91.dispatch.domain.DispatchCallMode;
+import com.call91.fixture.MockAiServer;
+import com.call91.fixture.TestFixtures;
+import com.call91.hospital.repository.HospitalRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.persistence.EntityManager;
+import okhttp3.mockwebserver.RecordedRequest;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.transaction.TestTransaction;
+
+import java.time.LocalDateTime;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@DisplayName("병원 호출 상태 흐름 (AI 콜백·시간 초과·병원 선택)")
+class CallLifecycleTest extends IntegrationTestBase {
+
+    private static MockAiServer mockAiServer;
+
+    @DynamicPropertySource
+    static void configureProperties(DynamicPropertyRegistry registry) {
+        try {
+            mockAiServer = new MockAiServer();
+            mockAiServer.start();
+            registry.add("ai.server.base-url", () -> mockAiServer.url());
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to start MockAiServer", e);
+        }
+    }
+
+    @AfterAll
+    static void tearDown() throws Exception {
+        mockAiServer.shutdown();
+    }
+
+    @Autowired private ObjectMapper objectMapper;
+    @Autowired private HospitalRepository hospitalRepository;
+    @Autowired private CallScheduler callScheduler;
+    @Autowired private CallStateMachine callStateMachine;
+    @Autowired private JdbcTemplate jdbcTemplate;
+    @Autowired private EntityManager entityManager;
+
+    private Dispatch callingDispatch() throws Exception {
+        String body = mockMvc.perform(post("/api/dispatches")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(TestFixtures.createDispatchRequest())))
+                .andReturn().getResponse().getContentAsString();
+        Dispatch dispatch = dispatchRepository.findById(objectMapper.readTree(body).get("id").asLong()).get();
+        dispatch.startCalling(DispatchCallMode.AI);
+        return dispatchRepository.save(dispatch);
+    }
+
+    private HospitalCall aiDialingCall(Dispatch dispatch, long hospitalId) {
+        HospitalCall call = new HospitalCall(dispatch, hospitalRepository.findById(hospitalId).get(), (int) hospitalId, 5.0, 15, null);
+        call.startDialing(CallCaller.AI);
+        return hospitalCallRepository.save(call);
+    }
+
+    private void callback(Long callId, String result) throws Exception {
+        mockMvc.perform(post("/internal/ai/call-result")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("callId", callId, "result", result))))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("AI 콜백 DOCTOR_CHECKING이면 상태와 waitUntil이 바뀌고, 이어서 ACCEPTED가 반영된다")
+    void doctorCheckingCallback_thenAccepted() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        HospitalCall call = aiDialingCall(dispatch, 1);
+
+        callback(call.getId(), "DOCTOR_CHECKING");
+
+        mockMvc.perform(get("/api/dispatches/" + dispatch.getId() + "/calls").header(PARAMEDIC_HEADER, "1"))
+                .andExpect(jsonPath("$[0].status").value("DOCTOR_CHECKING"))
+                .andExpect(jsonPath("$[0].waitUntil").isNotEmpty());
+
+        callback(call.getId(), "ACCEPTED");
+        assertThat(hospitalCallRepository.findById(call.getId()).get().getStatus())
+                .isEqualTo(HospitalCallStatus.ACCEPTED);
+    }
+
+    @Test
+    @DisplayName("waitUntil이 지난 DOCTOR_CHECKING은 스케줄 검사에서 NO_ANSWER가 된다")
+    void doctorCheckingTimeout() throws Exception {
+        HospitalCall call = aiDialingCall(callingDispatch(), 1);
+        call.doctorChecking(LocalDateTime.now().minusSeconds(1));
+
+        callScheduler.checkDoctorCheckingTimeout();
+
+        assertThat(call.getStatus()).isEqualTo(HospitalCallStatus.NO_ANSWER);
+    }
+
+    @Test
+    @DisplayName("AI가 건 DIALING이 90초 넘게 콜백이 없으면 NO_ANSWER, 대원 직접 전화는 그대로")
+    void dialingTimeout_onlyAiCalls() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        HospitalCall aiCall = aiDialingCall(dispatch, 1);
+        HospitalCall directCall = aiDialingCall(dispatch, 2);
+        directCall.startDialing(CallCaller.PARAMEDIC);
+        entityManager.flush();
+        jdbcTemplate.update("UPDATE hospital_call SET called_at = ? WHERE dispatch_id = ?",
+                LocalDateTime.now().minusSeconds(91), dispatch.getId());
+        entityManager.clear();
+
+        callScheduler.checkDialingTimeout();
+        entityManager.flush();
+        entityManager.clear();
+
+        assertThat(hospitalCallRepository.findById(aiCall.getId()).get().getStatus()).isEqualTo(HospitalCallStatus.NO_ANSWER);
+        assertThat(hospitalCallRepository.findById(directCall.getId()).get().getStatus()).isEqualTo(HospitalCallStatus.DIALING);
+    }
+
+    @Test
+    @DisplayName("AI 발신 요청이 실패한 호출은 DIALING에 남지 않고 NO_ANSWER가 된다")
+    void failedAiCall_becomesNoAnswer() throws Exception {
+        HospitalCall call = aiDialingCall(callingDispatch(), 1);
+
+        callStateMachine.failAiDialing(call.getId());
+
+        assertThat(call.getStatus()).isEqualTo(HospitalCallStatus.NO_ANSWER);
+    }
+
+    @Test
+    @DisplayName("병원 선택 시 선택한 호출은 SELECTED, 나머지는 CANCELLED, AI에 cancel 요청이 간다")
+    void selectHospital_cancelsOthers() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        HospitalCall accepted = aiDialingCall(dispatch, 1);
+        accepted.accept();
+        HospitalCall otherAccepted = aiDialingCall(dispatch, 2);
+        otherAccepted.accept();
+        HospitalCall dialing = aiDialingCall(dispatch, 3);
+        HospitalCall rejected = aiDialingCall(dispatch, 4);
+        rejected.reject();
+        mockAiServer.enqueueCancelSuccess();
+        mockAiServer.enqueueCancelSuccess();
+
+        mockMvc.perform(post("/api/dispatches/" + dispatch.getId() + "/select")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("hospitalCallId", accepted.getId()))))
+                .andExpect(status().isOk());
+
+        assertThat(accepted.getStatus()).isEqualTo(HospitalCallStatus.SELECTED);
+        assertThat(otherAccepted.getStatus()).isEqualTo(HospitalCallStatus.CANCELLED);
+        assertThat(dialing.getStatus()).isEqualTo(HospitalCallStatus.CANCELLED);
+        assertThat(rejected.getStatus()).isEqualTo(HospitalCallStatus.REJECTED);
+
+        // AI cancel은 커밋 뒤에 나가므로 테스트 트랜잭션을 커밋한다 (데이터는 다음 테스트 시작 때 정리됨)
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+
+        RecordedRequest first = mockAiServer.takeRequest(5);
+        RecordedRequest second = mockAiServer.takeRequest(5);
+        assertThat(first).isNotNull();
+        assertThat(second).isNotNull();
+        assertThat(java.util.List.of(first.getPath(), second.getPath())).containsExactlyInAnyOrder(
+                "/call/" + otherAccepted.getId() + "/cancel", "/call/" + dialing.getId() + "/cancel");
+    }
+
+    @Test
+    @DisplayName("수락하지 않은 병원은 선택할 수 없다")
+    void selectHospital_rejectsNonAccepted() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        HospitalCall dialing = aiDialingCall(dispatch, 1);
+
+        mockMvc.perform(post("/api/dispatches/" + dispatch.getId() + "/select")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("hospitalCallId", dialing.getId()))))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("끝난 호출(취소·시간 초과)에 늦게 온 콜백은 200으로 무시하고, AI가 보낼 수 없는 결과는 400")
+    void lateCallbackIgnored_andInvalidResultRejected() throws Exception {
+        HospitalCall call = aiDialingCall(callingDispatch(), 1);
+        call.cancel();
+
+        callback(call.getId(), "ACCEPTED");
+        assertThat(call.getStatus()).isEqualTo(HospitalCallStatus.CANCELLED);
+
+        HospitalCall timedOut = aiDialingCall(call.getDispatch(), 3);
+        timedOut.noAnswer();
+        callback(timedOut.getId(), "ACCEPTED");
+        assertThat(timedOut.getStatus()).isEqualTo(HospitalCallStatus.NO_ANSWER);
+
+        HospitalCall other = aiDialingCall(call.getDispatch(), 2);
+        mockMvc.perform(post("/internal/ai/call-result")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("callId", other.getId(), "result", "CANCELLED"))))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("다른 쪽이 먼저 바꾼 호출을 옛 상태로 덮어쓰면 낙관적 잠금으로 실패한다")
+    void staleUpdate_isRejected() throws Exception {
+        HospitalCall call = aiDialingCall(callingDispatch(), 1);
+        entityManager.flush();
+        // 다른 트랜잭션(예: AI 콜백)이 먼저 이 호출을 바꾼 상황
+        jdbcTemplate.update("UPDATE hospital_call SET version = version + 1 WHERE id = ?", call.getId());
+
+        callStateMachine.transition(call, HospitalCallStatus.NO_ANSWER, com.call91.call.domain.CallEventReason.TIMEOUT);
+
+        assertThatThrownBy(entityManager::flush).isInstanceOf(jakarta.persistence.OptimisticLockException.class);
+    }
+}

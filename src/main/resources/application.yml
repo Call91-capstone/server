@@ -21,8 +21,16 @@ spring:
   flyway:
     enabled: true
     baseline-on-migrate: true
+    # 이력 테이블 없이 V1·V2가 손으로 적용된 기존 DB는 V3부터 실행. 빈 DB는 V1부터 실행된다
+    baseline-version: 2
     locations: classpath:db/migration
     clean-disabled: false
+
+  # 녹음 파일 업로드 (/voice multipart). 기본 1MB는 수십 초 WAV에 부족하다. AiClientConfig maxInMemorySize(10MB)와 맞춤
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 10MB
 
 ai:
   server:

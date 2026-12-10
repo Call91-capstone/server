@@ -3,6 +3,8 @@ package com.call91.patient.domain;
 import com.call91.dispatch.domain.Dispatch;
 import com.call91.global.common.BaseTimeEntity;
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.LocalDateTime;
 
@@ -29,6 +31,7 @@ public class PatientRecord extends BaseTimeEntity {
     @Column(length = 100)
     private String consciousness;
 
+    @JdbcTypeCode(SqlTypes.JSON) // String을 jsonb 컬럼에 넣으려면 필요 (없으면 varchar로 보내 PostgreSQL이 거부)
     @Column(name = "vital_signs", columnDefinition = "jsonb")
     private String vitalSigns;
 
@@ -47,9 +50,11 @@ public class PatientRecord extends BaseTimeEntity {
     @Column(name = "raw_transcript", columnDefinition = "TEXT")
     private String rawTranscript;
 
+    @JdbcTypeCode(SqlTypes.JSON) // String을 jsonb 컬럼에 넣으려면 필요 (없으면 varchar로 보내 PostgreSQL이 거부)
     @Column(name = "ai_extracted", columnDefinition = "jsonb")
     private String aiExtracted;
 
+    @JdbcTypeCode(SqlTypes.JSON) // String을 jsonb 컬럼에 넣으려면 필요 (없으면 varchar로 보내 PostgreSQL이 거부)
     @Column(name = "missing_items", columnDefinition = "jsonb")
     private String missingItems;
 
