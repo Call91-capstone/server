@@ -55,14 +55,19 @@ public class DirectCallService {
                     "직접 전화는 QUEUED 또는 DIALING 상태에서만 가능합니다.");
         }
 
-        // AI 발신 중단 요청
-        if (hospitalCall.getCaller() == CallCaller.AI) {
-            aiClient.cancelCall(callId)
-                    .doOnError(e -> log.error("Failed to cancel AI call: callId={}", callId))
-                    .subscribe();
+        // 이미 대원이 걸고 있으면 그대로 둔다 (두 번 눌러도 오류 없이)
+        if (hospitalCall.getCaller() == CallCaller.PARAMEDIC
+                && hospitalCall.getStatus() == HospitalCallStatus.DIALING) {
+            return;
         }
 
-        // DIALING 상태로 전이 (caller = PARAMEDIC)
+        // AI 발신 중단은 DB 커밋 뒤에만 보낸다 (롤백되면 AI만 끊기는 것 방지)
+        if (hospitalCall.getCaller() == CallCaller.AI) {
+            CallService.runAfterCommit(() -> aiClient.cancelCall(callId)
+                    .subscribe(null, e -> log.error("Failed to cancel AI call: callId={}", callId, e)));
+        }
+
+        // DIALING으로 전이 (caller = PARAMEDIC). AI가 걸던 DIALING이면 넘겨받기
         callStateMachine.startDialing(hospitalCall, CallCaller.PARAMEDIC);
 
         // 직접 통화 시작 시각 기록

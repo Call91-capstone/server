@@ -156,7 +156,10 @@ public class CallStateMachine {
     public void startDialing(HospitalCall hospitalCall, CallCaller caller) {
         HospitalCallStatus fromStatus = hospitalCall.getStatus();
 
-        if (!canTransition(fromStatus, HospitalCallStatus.DIALING)) {
+        // AI가 걸고 있는 호출을 대원이 넘겨받는 경우만 DIALING → DIALING 허용
+        boolean handover = fromStatus == HospitalCallStatus.DIALING
+                && hospitalCall.getCaller() == CallCaller.AI && caller == CallCaller.PARAMEDIC;
+        if (!handover && !canTransition(fromStatus, HospitalCallStatus.DIALING)) {
             throw new BusinessException(ErrorCode.INVALID_CALL_STATUS_TRANSITION,
                     String.format("DIALING으로 전이할 수 없습니다: %s", fromStatus));
         }

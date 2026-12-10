@@ -2,6 +2,7 @@ package com.call91.patient.domain;
 
 import com.call91.dispatch.domain.Dispatch;
 import com.call91.global.common.BaseTimeEntity;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
@@ -16,6 +17,7 @@ public class PatientRecord extends BaseTimeEntity {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @JsonIgnore // GET /patient가 엔티티를 그대로 내보내므로, 트랜잭션 밖에서 지연 프록시를 읽어 500 나는 것 방지
     @OneToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "dispatch_id", nullable = false, unique = true)
     private Dispatch dispatch;

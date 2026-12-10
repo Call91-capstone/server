@@ -11,6 +11,7 @@ import com.call91.dispatch.domain.DispatchCallMode;
 import com.call91.fixture.MockAiServer;
 import com.call91.fixture.TestFixtures;
 import com.call91.hospital.repository.HospitalRepository;
+import com.call91.patient.domain.PatientRecord;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityManager;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -86,6 +87,102 @@ class CallLifecycleTest extends IntegrationTestBase {
                 .andExpect(status().isOk());
     }
 
+    // 커밋하는 테스트는 먼저 호출한다: @BeforeEach의 deleteAll이 같은 트랜잭션에 있어 함께 커밋되면 로컬 DB 전체가 지워진다
+    private void rollbackCleanupAndStartNew() {
+        TestTransaction.end();
+        TestTransaction.start();
+    }
+
+    // 앞 테스트가 남긴 요청 기록을 비운다 (요청이 없음을 확인하는 테스트용)
+    private void drainAiRequests() throws InterruptedException {
+        while (mockAiServer.takeRequest(0) != null) { }
+    }
+
+    // 테스트 트랜잭션을 커밋한 뒤 남는 이 출동의 행만 지운다 (로컬 DB의 다른 데이터는 건드리지 않음)
+    private void deleteCommittedDispatch(Long dispatchId) {
+        String calls = "SELECT id FROM hospital_call WHERE dispatch_id = ?";
+        jdbcTemplate.update("DELETE FROM call_event WHERE hospital_call_id IN (" + calls + ")", dispatchId);
+        jdbcTemplate.update("DELETE FROM summary_message WHERE hospital_call_id IN (" + calls + ")", dispatchId);
+        for (String table : java.util.List.of("hospital_call", "patient_record", "dispatch_location", "arrival_comparison")) {
+            jdbcTemplate.update("DELETE FROM " + table + " WHERE dispatch_id = ?", dispatchId);
+        }
+        jdbcTemplate.update("DELETE FROM dispatch WHERE id = ?", dispatchId);
+    }
+
+    @Test
+    @DisplayName("AI가 걸고 있는 호출을 대원이 직접 전화로 넘겨받고, AI 취소는 커밋 뒤에 나간다")
+    void directCall_takesOverAiDialing() throws Exception {
+        rollbackCleanupAndStartNew();
+        Dispatch dispatch = callingDispatch();
+        HospitalCall call = aiDialingCall(dispatch, 1);
+        drainAiRequests();
+        mockAiServer.enqueueCancelSuccess();
+
+        mockMvc.perform(post("/api/calls/" + call.getId() + "/direct").header(PARAMEDIC_HEADER, "1"))
+                .andExpect(status().isOk());
+        assertThat(mockAiServer.takeRequest(1)).as("커밋 전에는 AI 취소를 보내지 않는다").isNull();
+
+        HospitalCall after = hospitalCallRepository.findById(call.getId()).get();
+        assertThat(after.getStatus()).isEqualTo(HospitalCallStatus.DIALING);
+        assertThat(after.getCaller()).isEqualTo(CallCaller.PARAMEDIC);
+
+        // 두 번 눌러도 오류 없음
+        mockMvc.perform(post("/api/calls/" + call.getId() + "/direct").header(PARAMEDIC_HEADER, "1"))
+                .andExpect(status().isOk());
+
+        // 넘겨받은 뒤 도착한 AI 콜백은 무시한다
+        callback(call.getId(), "NO_ANSWER");
+        assertThat(hospitalCallRepository.findById(call.getId()).get().getStatus()).isEqualTo(HospitalCallStatus.DIALING);
+
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+        try {
+            RecordedRequest cancel = mockAiServer.takeRequest(5);
+            assertThat(cancel).isNotNull();
+            assertThat(cancel.getPath()).isEqualTo("/call/" + call.getId() + "/cancel");
+            assertThat(mockAiServer.takeRequest(1)).as("취소는 한 번만").isNull();
+        } finally {
+            deleteCommittedDispatch(dispatch.getId());
+        }
+    }
+
+    @Test
+    @DisplayName("끝난 호출은 직접 전화가 거부되고 AI 취소도 나가지 않는다")
+    void directCall_rejectedOnFinishedCall() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        HospitalCall call = aiDialingCall(dispatch, 1);
+        call.reject();
+        hospitalCallRepository.save(call);
+        drainAiRequests();
+
+        mockMvc.perform(post("/api/calls/" + call.getId() + "/direct").header(PARAMEDIC_HEADER, "1"))
+                .andExpect(status().isBadRequest());
+        assertThat(mockAiServer.takeRequest(1)).isNull();
+    }
+
+    @Test
+    @DisplayName("조회 API는 트랜잭션 밖(실제 요청과 같은 조건)에서도 500 없이 응답한다")
+    void readApis_workOutsideTransaction() throws Exception {
+        rollbackCleanupAndStartNew();
+        Dispatch dispatch = callingDispatch();
+        HospitalCall call = aiDialingCall(dispatch, 1);
+        patientRecordRepository.save(new PatientRecord(dispatch));
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+        try {
+            mockMvc.perform(get("/api/dispatches/" + dispatch.getId() + "/calls").header(PARAMEDIC_HEADER, "1"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[0].id").value(call.getId()))
+                    .andExpect(jsonPath("$[0].dispatchId").value(dispatch.getId()))
+                    .andExpect(jsonPath("$[0].hospitalName").isNotEmpty());
+            mockMvc.perform(get("/api/dispatches/" + dispatch.getId() + "/patient").header(PARAMEDIC_HEADER, "1"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.dispatch").doesNotExist());
+        } finally {
+            deleteCommittedDispatch(dispatch.getId());
+        }
+    }
+
     @Test
     @DisplayName("AI 콜백 DOCTOR_CHECKING이면 상태와 waitUntil이 바뀌고, 이어서 ACCEPTED가 반영된다")
     void doctorCheckingCallback_thenAccepted() throws Exception {
@@ -147,6 +244,7 @@ class CallLifecycleTest extends IntegrationTestBase {
     @Test
     @DisplayName("병원 선택 시 선택한 호출은 SELECTED, 나머지는 CANCELLED, AI에 cancel 요청이 간다")
     void selectHospital_cancelsOthers() throws Exception {
+        rollbackCleanupAndStartNew();
         Dispatch dispatch = callingDispatch();
         HospitalCall accepted = aiDialingCall(dispatch, 1);
         accepted.accept();
@@ -169,16 +267,20 @@ class CallLifecycleTest extends IntegrationTestBase {
         assertThat(dialing.getStatus()).isEqualTo(HospitalCallStatus.CANCELLED);
         assertThat(rejected.getStatus()).isEqualTo(HospitalCallStatus.REJECTED);
 
-        // AI cancel은 커밋 뒤에 나가므로 테스트 트랜잭션을 커밋한다 (데이터는 다음 테스트 시작 때 정리됨)
+        // AI cancel은 커밋 뒤에 나가므로 테스트 트랜잭션을 커밋한다 (끝나면 이 출동 데이터만 지움)
         TestTransaction.flagForCommit();
         TestTransaction.end();
 
-        RecordedRequest first = mockAiServer.takeRequest(5);
-        RecordedRequest second = mockAiServer.takeRequest(5);
-        assertThat(first).isNotNull();
-        assertThat(second).isNotNull();
-        assertThat(java.util.List.of(first.getPath(), second.getPath())).containsExactlyInAnyOrder(
-                "/call/" + otherAccepted.getId() + "/cancel", "/call/" + dialing.getId() + "/cancel");
+        try {
+            RecordedRequest first = mockAiServer.takeRequest(5);
+            RecordedRequest second = mockAiServer.takeRequest(5);
+            assertThat(first).isNotNull();
+            assertThat(second).isNotNull();
+            assertThat(java.util.List.of(first.getPath(), second.getPath())).containsExactlyInAnyOrder(
+                    "/call/" + otherAccepted.getId() + "/cancel", "/call/" + dialing.getId() + "/cancel");
+        } finally {
+            deleteCommittedDispatch(dispatch.getId());
+        }
     }
 
     @Test

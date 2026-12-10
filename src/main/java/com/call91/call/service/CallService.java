@@ -136,7 +136,7 @@ public class CallService {
                         request.callId(), e.getMessage()))));
     }
 
-    private static void runAfterCommit(Runnable action) {
+    static void runAfterCommit(Runnable action) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
             action.run();
             return;

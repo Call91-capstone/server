@@ -195,6 +195,8 @@ public class CallScheduler {
     private void timeOut(Long callId, HospitalCallStatus expected) {
         inOwnTransaction("timeout callId=" + callId, () -> hospitalCallRepository.findById(callId)
                 .filter(call -> call.getStatus() == expected)
+                // 그사이 대원이 넘겨받은 DIALING은 AI 시간 초과 대상이 아니다
+                .filter(call -> expected != HospitalCallStatus.DIALING || call.getCaller() == CallCaller.AI)
                 .ifPresent(call -> {
                     callStateMachine.transition(call, HospitalCallStatus.NO_ANSWER, CallEventReason.TIMEOUT);
                     log.info("{} timeout: callId={}", expected, callId);

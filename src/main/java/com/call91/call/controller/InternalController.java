@@ -1,6 +1,7 @@
 package com.call91.call.controller;
 
 import com.call91.ai.dto.CallResultCallback;
+import com.call91.call.domain.CallCaller;
 import com.call91.call.domain.CallEventReason;
 import com.call91.call.domain.HospitalCall;
 import com.call91.call.domain.HospitalCallStatus;
@@ -68,6 +69,13 @@ public class InternalController {
         // 이미 끝난 호출(취소·선택·Backend 시간 초과 등)에 늦게 도착한 콜백은 정상 상황이다 (오류로 보지 않음)
         if (FINISHED.contains(call.getStatus())) {
             log.warn("Late AI callback ignored: callId={}, status={}, result={}",
+                    call.getId(), call.getStatus(), toStatus);
+            return;
+        }
+
+        // 대원이 직접 전화로 넘겨받은 호출이면, AI 취소 전에 보냈거나 취소로 생긴 콜백이므로 무시한다
+        if (call.getCaller() == CallCaller.PARAMEDIC) {
+            log.warn("AI callback ignored for paramedic call: callId={}, status={}, result={}",
                     call.getId(), call.getStatus(), toStatus);
             return;
         }
