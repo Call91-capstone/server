@@ -125,19 +125,16 @@ public class CallPlanner {
      * 추가 호출 병원 선택 (다음 N개)
      *
      * @param dispatch 출동
+     * @param count 추가할 병원 수 (보통 정책의 addCount, 전부 실패했으면 더 많이)
      * @return 추가 선택된 HospitalCall 리스트
      */
     @Transactional
-    public List<HospitalCall> selectNextBatch(Dispatch dispatch) {
+    public List<HospitalCall> selectNextBatch(Dispatch dispatch, int count) {
         Integer ktasLevel = dispatch.getKtasLevel();
         if (ktasLevel == null) {
             throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE,
                     "KTAS 레벨이 설정되지 않았습니다.");
         }
-
-        // KTAS 정책 조회
-        CallPolicy policy = callPolicyRepository.findByKtasLevel(ktasLevel)
-                .orElseThrow(() -> new BusinessException(ErrorCode.CALL_POLICY_NOT_FOUND));
 
         // 이미 호출한 병원 조회
         List<HospitalCall> existingCalls = hospitalCallRepository.findByDispatchIdOrderBySequenceNoAsc(
@@ -176,7 +173,7 @@ public class CallPlanner {
         }
 
         // 추가 호출 묶음 선택
-        int addCount = Math.min(policy.getAddCount(), newCandidates.size());
+        int addCount = Math.min(count, newCandidates.size());
         List<HospitalCandidate> selectedCandidates = newCandidates.subList(0, addCount);
 
         // 환자 정보 스냅샷

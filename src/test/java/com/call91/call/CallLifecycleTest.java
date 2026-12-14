@@ -184,6 +184,33 @@ class CallLifecycleTest extends IntegrationTestBase {
     }
 
     @Test
+    @DisplayName("걸어 둔 곳이 전부 거절·무응답이면 간격을 기다리지 않고 남은 병원을 최대 5곳까지 한 번에 부른다")
+    void allFailed_expandsRemainingAtOnce() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        dispatch.confirmPatientInfo(1, com.call91.dispatch.domain.EmergencyCategory.CARDIAC_ARREST);
+        patientRecordRepository.save(new PatientRecord(dispatch));
+        HospitalCall a = aiDialingCall(dispatch, 1);
+        HospitalCall b = aiDialingCall(dispatch, 2);
+        HospitalCall c = aiDialingCall(dispatch, 3);
+
+        // 하나라도 진행 중이면 간격(30초) 전에는 늘리지 않는다
+        a.noAnswer();
+        b.reject();
+        hospitalCallRepository.saveAll(java.util.List.of(a, b));
+        callScheduler.checkAndExpandCalls();
+        assertThat(hospitalCallRepository.findByDispatchId(dispatch.getId())).hasSize(3);
+
+        // 전부 끝나면 바로, 정책(KTAS 1은 2곳)보다 많이 남은 3곳 모두
+        c.noAnswer();
+        hospitalCallRepository.save(c);
+        callScheduler.checkAndExpandCalls();
+        assertThat(hospitalCallRepository.findByDispatchId(dispatch.getId()))
+                .hasSize(6)
+                .filteredOn(call -> call.getStatus() == HospitalCallStatus.DIALING)
+                .hasSize(3);
+    }
+
+    @Test
     @DisplayName("AI 콜백 DOCTOR_CHECKING이면 상태와 waitUntil이 바뀌고, 이어서 ACCEPTED가 반영된다")
     void doctorCheckingCallback_thenAccepted() throws Exception {
         Dispatch dispatch = callingDispatch();

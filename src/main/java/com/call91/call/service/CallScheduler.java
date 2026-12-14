@@ -43,6 +43,9 @@ public class CallScheduler {
     // AI 무응답 40초 + 수락 재확인 20초 + 여유. 넘으면 AI 콜백이 사라진 것으로 본다 (AI 재시작 등)
     static final Duration DIALING_TIMEOUT = Duration.ofSeconds(90);
 
+    // 전부 거절·무응답일 때 한 번에 부르는 최대 병원 수 (팀 결정 2026-12-12)
+    static final int ALL_FAILED_BATCH_SIZE = 5;
+
     public CallScheduler(DispatchRepository dispatchRepository,
                         HospitalCallRepository hospitalCallRepository,
                         CallPolicyRepository callPolicyRepository,
@@ -126,39 +129,43 @@ public class CallScheduler {
             return;
         }
 
-        // 마지막 호출 시간 확인
-        LocalDateTime lastCalledAt = calls.stream()
-                .map(HospitalCall::getCalledAt)
-                .filter(java.util.Objects::nonNull)
-                .max(LocalDateTime::compareTo)
-                .orElse(null);
+        // 걸어 둔 곳이 전부 거절·무응답이면 간격을 기다리지 않고 남은 병원을 한 번에 더 많이 부른다
+        boolean allFailed = calls.stream().allMatch(call -> call.getStatus() == HospitalCallStatus.REJECTED
+                || call.getStatus() == HospitalCallStatus.NO_ANSWER);
 
-        if (lastCalledAt == null) {
-            // 아직 발신 시작 안 함 (QUEUED 상태)
-            return;
+        if (!allFailed) {
+            LocalDateTime lastCalledAt = calls.stream()
+                    .map(HospitalCall::getCalledAt)
+                    .filter(java.util.Objects::nonNull)
+                    .max(LocalDateTime::compareTo)
+                    .orElse(null);
+
+            if (lastCalledAt == null) {
+                // 아직 발신 시작 안 함 (QUEUED 상태)
+                return;
+            }
+            // 간격 체크 (정책의 intervalSec 미만이면 기다림)
+            if (java.time.Duration.between(lastCalledAt, LocalDateTime.now()).getSeconds() < policy.getIntervalSec()) {
+                return;
+            }
         }
 
-        // 간격 체크 (정책의 intervalSec 초과 여부)
-        LocalDateTime now = LocalDateTime.now();
-        long secondsSinceLastCall = java.time.Duration.between(lastCalledAt, now).getSeconds();
+        // 추가 호출 생성
+        List<HospitalCall> newCalls = callPlanner.selectNextBatch(dispatch,
+                allFailed ? ALL_FAILED_BATCH_SIZE : policy.getAddCount());
 
-        if (secondsSinceLastCall >= policy.getIntervalSec()) {
-            // 추가 호출 생성
-            List<HospitalCall> newCalls = callPlanner.selectNextBatch(dispatch);
+        if (!newCalls.isEmpty()) {
+            // 환자 정보 조회
+            PatientRecord patientRecord = patientRecordRepository.findByDispatchId(dispatch.getId())
+                    .orElse(null);
 
-            if (!newCalls.isEmpty()) {
-                // 환자 정보 조회
-                PatientRecord patientRecord = patientRecordRepository.findByDispatchId(dispatch.getId())
-                        .orElse(null);
-
-                if (patientRecord != null) {
-                    // AI 발신 시작
-                    callService.startAiCalls(newCalls, patientRecord);
-                }
-
-                log.info("Calls expanded: dispatchId={}, addCount={}",
-                        dispatch.getId(), newCalls.size());
+            if (patientRecord != null) {
+                // AI 발신 시작
+                callService.startAiCalls(newCalls, patientRecord);
             }
+
+            log.info("Calls expanded: dispatchId={}, addCount={}",
+                    dispatch.getId(), newCalls.size());
         }
     }
 
