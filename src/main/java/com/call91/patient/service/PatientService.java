@@ -3,6 +3,7 @@ package com.call91.patient.service;
 import com.call91.ai.AiClient;
 import com.call91.ai.dto.ExtractResponse;
 import com.call91.dispatch.domain.Dispatch;
+import com.call91.dispatch.domain.DispatchStatus;
 import com.call91.dispatch.domain.EmergencyCategory;
 import com.call91.dispatch.repository.DispatchRepository;
 import com.call91.global.error.BusinessException;
@@ -151,6 +152,19 @@ public class PatientService {
                 request.surgeryHistory(),
                 request.onsetAt()
         );
+
+        // 대원이 고친 KTAS는 출동에 반영 (호출 정책을 이 값으로 고른다)
+        if (request.ktasLevel() != null) {
+            Dispatch dispatch = patientRecord.getDispatch();
+            if (!request.ktasLevel().equals(dispatch.getKtasLevel())) {
+                // 호출을 시작한 뒤에 바꾸면 스케줄러가 중간에 다른 정책을 쓰게 된다
+                if (dispatch.getStatus() != DispatchStatus.VOICE) {
+                    throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE,
+                            "병원 호출을 시작한 뒤에는 KTAS를 바꿀 수 없습니다.");
+                }
+                dispatch.confirmPatientInfo(request.ktasLevel(), dispatch.getEmergencyCategory());
+            }
+        }
 
         // 확정 처리
         patientRecord.confirm();

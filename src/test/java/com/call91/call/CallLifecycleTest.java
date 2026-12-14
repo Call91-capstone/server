@@ -32,6 +32,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -62,6 +64,7 @@ class CallLifecycleTest extends IntegrationTestBase {
     @Autowired private CallStateMachine callStateMachine;
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private EntityManager entityManager;
+    @Autowired private com.call91.call.service.CallService callService;
 
     private Dispatch callingDispatch() throws Exception {
         String body = mockMvc.perform(post("/api/dispatches")
@@ -174,7 +177,8 @@ class CallLifecycleTest extends IntegrationTestBase {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$[0].id").value(call.getId()))
                     .andExpect(jsonPath("$[0].dispatchId").value(dispatch.getId()))
-                    .andExpect(jsonPath("$[0].hospitalName").isNotEmpty());
+                    .andExpect(jsonPath("$[0].hospitalName").isNotEmpty())
+                    .andExpect(jsonPath("$[0].hospitalPhone").value("sim:1"));
             mockMvc.perform(get("/api/dispatches/" + dispatch.getId() + "/patient").header(PARAMEDIC_HEADER, "1"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.dispatch").doesNotExist());
@@ -208,6 +212,101 @@ class CallLifecycleTest extends IntegrationTestBase {
                 .hasSize(6)
                 .filteredOn(call -> call.getStatus() == HospitalCallStatus.DIALING)
                 .hasSize(3);
+    }
+
+    @Test
+    @DisplayName("병원 통화 대본에 AI 추출 항목이 함께 가고, 대원 확정 값이 덮어쓰며, 복용약은 목록·발생 시각은 onsetTime으로 간다")
+    void callScript_includesAiItemsAndConfirmedFields() throws Exception {
+        rollbackCleanupAndStartNew();
+        Dispatch dispatch = callingDispatch();
+        dispatch.confirmPatientInfo(1, com.call91.dispatch.domain.EmergencyCategory.CARDIAC_ARREST);
+        PatientRecord record = new PatientRecord(dispatch);
+        record.updateFromAiExtraction("가짜 녹취",
+                "{\"age\":70,\"chiefComplaint\":\"심정지\",\"surgeryHistory\":[\"AI수술\"],\"cprMinutes\":5,\"extra\":{\"witnessed\":true},\"medications\":[\"AI약\"]}", "[]");
+        record.updatePatientInfo(72, "M", "", "무반응", "{\"pulse\":40}", true, "와파린, 아스피린", " ",
+                LocalDateTime.of(2026, 12, 14, 19, 39));
+        patientRecordRepository.save(record);
+        HospitalCall call = hospitalCallRepository.save(
+                new HospitalCall(dispatch, hospitalRepository.findById(1L).get(), 1, 5.0, 15, null));
+        drainAiRequests();
+        mockAiServer.enqueueCallSuccess();
+
+        callService.startAiCalls(java.util.List.of(call), record);
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+        try {
+            RecordedRequest request = mockAiServer.takeRequest(5);
+            assertThat(request).isNotNull();
+            var script = objectMapper.readTree(request.getBody().readUtf8()).get("script");
+            assertThat(script.get("age").asInt()).as("대원 확정 값이 AI 값을 덮어씀").isEqualTo(72);
+            assertThat(script.get("cprMinutes").asInt()).isEqualTo(5);
+            assertThat(script.get("extra").get("witnessed").asBoolean()).isTrue();
+            assertThat(script.get("medications").isArray()).isTrue();
+            assertThat(script.get("medications")).extracting(com.fasterxml.jackson.databind.JsonNode::asText)
+                    .containsExactly("와파린", "아스피린");
+            assertThat(script.get("onsetTime").asText()).startsWith("2026-12-14T19:39");
+            assertThat(script.get("vitalSigns").get("pulse").asInt()).as("문자열이 아니라 객체").isEqualTo(40);
+            assertThat(script.get("chiefComplaint").asText()).as("빈 값은 AI 값을 지우지 않음").isEqualTo("심정지");
+            assertThat(script.get("surgeryHistory").get(0).asText()).isEqualTo("AI수술");
+            assertThat(script.has("onsetAt")).isFalse();
+            assertThat(script.get("ktasLevel").asInt()).isEqualTo(1);
+        } finally {
+            deleteCommittedDispatch(dispatch.getId());
+        }
+    }
+
+    @Test
+    @DisplayName("전체 호출 취소하면 호출 중이던 출동도 CANCELLED가 된다")
+    void cancelAll_cancelsDispatch() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        aiDialingCall(dispatch, 1);
+
+        mockMvc.perform(delete("/api/dispatches/" + dispatch.getId() + "/calls").header(PARAMEDIC_HEADER, "1"))
+                .andExpect(status().isOk());
+
+        assertThat(dispatchRepository.findById(dispatch.getId()).get().getStatus())
+                .isEqualTo(com.call91.dispatch.domain.DispatchStatus.CANCELLED);
+
+        // 취소된 출동은 호출 시작으로 되살아나지 않는다
+        mockMvc.perform(post("/api/dispatches/" + dispatch.getId() + "/calls/start").header(PARAMEDIC_HEADER, "1"))
+                .andExpect(status().isBadRequest());
+        assertThat(dispatchRepository.findById(dispatch.getId()).get().getStatus())
+                .isEqualTo(com.call91.dispatch.domain.DispatchStatus.CANCELLED);
+    }
+
+    @Test
+    @DisplayName("대원이 PUT /patient로 KTAS를 고치면 출동에 반영되고, 1~5 밖이면 400")
+    void confirmPatient_updatesKtas() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        // 호출 시작 전(VOICE) 상태로 되돌린다
+        entityManager.flush(); // 먼저 내보내야 아래 UPDATE를 CALLING으로 다시 덮지 않는다
+        jdbcTemplate.update("UPDATE dispatch SET status = 'VOICE' WHERE id = ?", dispatch.getId());
+        entityManager.clear();
+        dispatch = dispatchRepository.findById(dispatch.getId()).get();
+        dispatch.confirmPatientInfo(1, com.call91.dispatch.domain.EmergencyCategory.CARDIAC_ARREST);
+        patientRecordRepository.save(new PatientRecord(dispatch));
+        String path = "/api/dispatches/" + dispatch.getId() + "/patient";
+
+        mockMvc.perform(put(path).header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"ktasLevel\": 4}"))
+                .andExpect(status().isOk());
+        Dispatch updated = dispatchRepository.findById(dispatch.getId()).get();
+        assertThat(updated.getKtasLevel()).isEqualTo(4);
+        assertThat(updated.getEmergencyCategory()).isEqualTo(com.call91.dispatch.domain.EmergencyCategory.CARDIAC_ARREST);
+
+        mockMvc.perform(put(path).header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"ktasLevel\": 6}"))
+                .andExpect(status().isBadRequest());
+
+        // 호출을 시작한 뒤에는 바꿀 수 없다 (같은 값은 그대로 통과)
+        updated.startCalling(DispatchCallMode.AI);
+        dispatchRepository.save(updated);
+        mockMvc.perform(put(path).header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"ktasLevel\": 2}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(put(path).header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"ktasLevel\": 4}"))
+                .andExpect(status().isOk());
     }
 
     @Test

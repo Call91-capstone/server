@@ -56,6 +56,7 @@ public class CallController {
                         call.getDispatch().getId(),
                         call.getHospital().getId(),
                         call.getHospital().getName(),
+                        call.getHospital().getPhone(),
                         call.getStatus(),
                         call.getCaller(),
                         call.getSequenceNo(),

@@ -61,7 +61,8 @@ public class TestFixtures {
                 false,                      // cprInProgress
                 "심근경색 의심",             // medications
                 "없음",                      // surgeryHistory
-                null                        // onsetAt
+                null,                       // onsetAt
+                null                        // ktasLevel (AI 값 유지)
         );
     }
 

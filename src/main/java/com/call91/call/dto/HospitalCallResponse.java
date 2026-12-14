@@ -10,6 +10,7 @@ public record HospitalCallResponse(
         Long dispatchId,
         Long hospitalId,
         String hospitalName,
+        String hospitalPhone, // 앱 "직접 전화" 버튼이 거는 번호
         HospitalCallStatus status,
         CallCaller caller,
         Integer sequenceNo,

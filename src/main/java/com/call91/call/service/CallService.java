@@ -9,13 +9,17 @@ import com.call91.call.domain.HospitalCallStatus;
 import com.call91.call.repository.HospitalCallRepository;
 import com.call91.dispatch.domain.Dispatch;
 import com.call91.dispatch.domain.DispatchCallMode;
+import com.call91.dispatch.domain.DispatchStatus;
 import com.call91.dispatch.repository.DispatchRepository;
 import com.call91.dispatch.service.DispatchService;
 import com.call91.global.error.BusinessException;
 import com.call91.global.error.ErrorCode;
 import com.call91.patient.domain.PatientRecord;
 import com.call91.patient.repository.PatientRecordRepository;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,6 +31,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
@@ -86,6 +91,14 @@ public class CallService {
     public void startCalling(Long dispatchId, DispatchCallMode callMode) {
         Dispatch dispatch = dispatchRepository.findById(dispatchId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.DISPATCH_NOT_FOUND));
+
+        // 취소·종료된 출동을 되살리거나, 이미 시작한 출동에 호출을 또 만들지 않는다
+        if (dispatch.getStatus() == DispatchStatus.CANCELLED || dispatch.getStatus() == DispatchStatus.CLOSED) {
+            throw new BusinessException(ErrorCode.DISPATCH_ALREADY_CLOSED);
+        }
+        if (dispatch.getStatus() != DispatchStatus.VOICE) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE, "이미 병원 호출을 시작한 출동입니다.");
+        }
 
         // 환자 정보 확정 여부 확인
         PatientRecord patientRecord = patientRecordRepository.findByDispatchId(dispatchId)
@@ -157,17 +170,25 @@ public class CallService {
      * @return CallRequest
      */
     private CallRequest createCallRequest(HospitalCall hospitalCall, PatientRecord patientRecord) {
-        ObjectNode scriptNode = objectMapper.createObjectNode();
+        // AI가 뽑은 항목(cprMinutes, extra 등 PatientRecord에 칸이 없는 것 포함)을 바탕으로, 대원이 확정한 값으로 덮어쓴다
+        ObjectNode scriptNode = parseAiExtracted(patientRecord.getAiExtracted());
         scriptNode.put("ktasLevel", hospitalCall.getDispatch().getKtasLevel());
         if (hospitalCall.getDispatch().getEmergencyCategory() != null) {
             scriptNode.put("category", hospitalCall.getDispatch().getEmergencyCategory().name());
         }
-        scriptNode.put("age", patientRecord.getAge());
-        scriptNode.put("sex", patientRecord.getSex());
-        scriptNode.put("chiefComplaint", patientRecord.getChiefComplaint());
-        scriptNode.put("consciousness", patientRecord.getConsciousness());
-        scriptNode.put("vitalSigns", patientRecord.getVitalSigns());
-        scriptNode.put("cprInProgress", patientRecord.getCprInProgress());
+        putIfPresent(scriptNode, "age", patientRecord.getAge());
+        putIfPresent(scriptNode, "sex", patientRecord.getSex());
+        putIfPresent(scriptNode, "chiefComplaint", patientRecord.getChiefComplaint());
+        putIfPresent(scriptNode, "consciousness", patientRecord.getConsciousness());
+        putIfPresent(scriptNode, "vitalSigns", parseJsonOrText(patientRecord.getVitalSigns()));
+        putIfPresent(scriptNode, "cprInProgress", patientRecord.getCprInProgress());
+        // AI는 목록을 읽는다 (문자열이면 글자 하나씩 읽음)
+        putListIfPresent(scriptNode, "medications", patientRecord.getMedications());
+        putListIfPresent(scriptNode, "surgeryHistory", patientRecord.getSurgeryHistory());
+        // AI 키 이름은 onsetTime
+        if (patientRecord.getOnsetAt() != null) {
+            scriptNode.put("onsetTime", patientRecord.getOnsetAt().toString());
+        }
 
         // ObjectNode를 Map으로 변환
         @SuppressWarnings("unchecked")
@@ -178,6 +199,55 @@ public class CallService {
                 hospitalCall.getHospital().getPhone(),
                 script
         );
+    }
+
+    private ObjectNode parseAiExtracted(String aiExtracted) {
+        if (aiExtracted != null) {
+            try {
+                if (objectMapper.readTree(aiExtracted) instanceof ObjectNode node) {
+                    return node;
+                }
+            } catch (JsonProcessingException e) {
+                log.warn("aiExtracted is not valid JSON, using confirmed fields only: {}", e.getClass().getSimpleName());
+            }
+        }
+        return objectMapper.createObjectNode();
+    }
+
+    // null·빈 문자열은 "대원이 안 정함"으로 보고 AI 값을 둔다
+    private void putIfPresent(ObjectNode node, String key, Object value) {
+        if (value == null || (value instanceof String text && text.isBlank())) {
+            return;
+        }
+        node.set(key, value instanceof JsonNode json ? json : objectMapper.valueToTree(value));
+    }
+
+    // vitalSigns는 JSON 문자열로 저장돼 있다. 객체로 보내야 AI가 바로 읽는다
+    private Object parseJsonOrText(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readTree(value);
+        } catch (JsonProcessingException e) {
+            return value;
+        }
+    }
+
+    private void putListIfPresent(ObjectNode node, String key, String commaSeparated) {
+        if (commaSeparated == null) {
+            return;
+        }
+        // shortcut: 쉼표로만 나눈다 (약 이름 안의 쉼표는 둘로 나뉨), 앱이 목록으로 보내게 되면 그대로 쓰기
+        List<String> items = Arrays.stream(commaSeparated.split("[,，、]"))
+                .map(String::trim)
+                .filter(item -> !item.isEmpty())
+                .toList();
+        if (items.isEmpty()) {
+            return;
+        }
+        ArrayNode list = node.putArray(key);
+        items.forEach(list::add);
     }
 
     /**
@@ -205,6 +275,11 @@ public class CallService {
      */
     public void cancelAllCalls(Long dispatchId) {
         cancelOpenCalls(dispatchId, CallEventReason.USER_CANCEL);
+        // 앱은 전체 취소 뒤 새 출동을 만든다. 호출 중이던 출동은 끝내야 스케줄러가 계속 늘리지 않는다
+        dispatchRepository.findById(dispatchId)
+                .filter(dispatch -> dispatch.getStatus() == DispatchStatus.VOICE
+                        || dispatch.getStatus() == DispatchStatus.CALLING)
+                .ifPresent(Dispatch::cancel);
         log.info("All calls cancelled: dispatchId={}", dispatchId);
     }
 
