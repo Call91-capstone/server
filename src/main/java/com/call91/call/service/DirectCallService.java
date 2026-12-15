@@ -48,11 +48,12 @@ public class DirectCallService {
         HospitalCall hospitalCall = hospitalCallRepository.findById(callId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.HOSPITAL_CALL_NOT_FOUND));
 
-        // QUEUED나 DIALING 상태에서만 직접 전화 가능
+        // QUEUED·DIALING·CONFIRMING(AI가 수락 재확인 중)에서만 직접 전화 가능
         if (hospitalCall.getStatus() != HospitalCallStatus.QUEUED &&
-            hospitalCall.getStatus() != HospitalCallStatus.DIALING) {
+            hospitalCall.getStatus() != HospitalCallStatus.DIALING &&
+            hospitalCall.getStatus() != HospitalCallStatus.CONFIRMING) {
             throw new BusinessException(ErrorCode.INVALID_CALL_STATUS_TRANSITION,
-                    "직접 전화는 QUEUED 또는 DIALING 상태에서만 가능합니다.");
+                    "직접 전화는 QUEUED, DIALING, CONFIRMING 상태에서만 가능합니다.");
         }
 
         // 이미 대원이 걸고 있으면 그대로 둔다 (두 번 눌러도 오류 없이)

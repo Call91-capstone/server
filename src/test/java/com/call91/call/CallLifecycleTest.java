@@ -191,27 +191,37 @@ class CallLifecycleTest extends IntegrationTestBase {
     @DisplayName("걸어 둔 곳이 전부 거절·무응답이면 간격을 기다리지 않고 남은 병원을 최대 5곳까지 한 번에 부른다")
     void allFailed_expandsRemainingAtOnce() throws Exception {
         Dispatch dispatch = callingDispatch();
-        dispatch.confirmPatientInfo(1, com.call91.dispatch.domain.EmergencyCategory.CARDIAC_ARREST);
+        // KTAS 3: 90초마다 1곳 추가 (V5). 전부 실패 규칙(최대 5곳)과 구분된다
+        dispatch.confirmPatientInfo(3, com.call91.dispatch.domain.EmergencyCategory.CARDIAC_ARREST);
         patientRecordRepository.save(new PatientRecord(dispatch));
         HospitalCall a = aiDialingCall(dispatch, 1);
         HospitalCall b = aiDialingCall(dispatch, 2);
-        HospitalCall c = aiDialingCall(dispatch, 3);
 
-        // 하나라도 진행 중이면 간격(30초) 전에는 늘리지 않는다
+        // 하나라도 진행 중이면 간격 전에는 늘리지 않는다
         a.noAnswer();
-        b.reject();
-        hospitalCallRepository.saveAll(java.util.List.of(a, b));
+        hospitalCallRepository.save(a);
+        callScheduler.checkAndExpandCalls();
+        assertThat(hospitalCallRepository.findByDispatchId(dispatch.getId())).hasSize(2);
+
+        // 수락 확인 중(CONFIRMING)도 진행 중이다: 간격이 지나면 정책대로 1곳만
+        b.confirming(LocalDateTime.now().plusSeconds(60));
+        hospitalCallRepository.save(b);
+        entityManager.flush();
+        jdbcTemplate.update("UPDATE hospital_call SET called_at = ? WHERE dispatch_id = ?",
+                LocalDateTime.now().minusSeconds(91), dispatch.getId());
+        entityManager.clear();
         callScheduler.checkAndExpandCalls();
         assertThat(hospitalCallRepository.findByDispatchId(dispatch.getId())).hasSize(3);
 
-        // 전부 끝나면 바로, 정책(KTAS 1은 2곳)보다 많이 남은 3곳 모두
-        c.noAnswer();
-        hospitalCallRepository.save(c);
+        // 전부 거절·무응답이면 간격을 기다리지 않고 남은 병원 모두 (활성 5곳 → 남은 2곳)
+        entityManager.flush();
+        jdbcTemplate.update("UPDATE hospital_call SET status = 'REJECTED' WHERE dispatch_id = ?", dispatch.getId());
+        entityManager.clear();
         callScheduler.checkAndExpandCalls();
         assertThat(hospitalCallRepository.findByDispatchId(dispatch.getId()))
-                .hasSize(6)
+                .hasSize(5)
                 .filteredOn(call -> call.getStatus() == HospitalCallStatus.DIALING)
-                .hasSize(3);
+                .hasSize(2);
     }
 
     @Test
@@ -327,6 +337,80 @@ class CallLifecycleTest extends IntegrationTestBase {
     }
 
     @Test
+    @DisplayName("AI 콜백 CONFIRMING(수락 확인 중) → ACCEPTED, 의사 확인 중에서도 CONFIRMING, 20초 무응답이면 DOCTOR_CHECKING")
+    void confirmingCallback() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        HospitalCall call = aiDialingCall(dispatch, 1);
+
+        callback(call.getId(), "CONFIRMING");
+        mockMvc.perform(get("/api/dispatches/" + dispatch.getId() + "/calls").header(PARAMEDIC_HEADER, "1"))
+                .andExpect(jsonPath("$[0].status").value("CONFIRMING"));
+        callback(call.getId(), "ACCEPTED");
+        assertThat(call.getStatus()).isEqualTo(HospitalCallStatus.ACCEPTED);
+
+        HospitalCall other = aiDialingCall(dispatch, 2);
+        callback(other.getId(), "DOCTOR_CHECKING");
+        callback(other.getId(), "CONFIRMING");
+        assertThat(other.getStatus()).isEqualTo(HospitalCallStatus.CONFIRMING);
+        callback(other.getId(), "DOCTOR_CHECKING");
+        assertThat(other.getStatus()).isEqualTo(HospitalCallStatus.DOCTOR_CHECKING);
+        callback(other.getId(), "CONFIRMING");
+        callback(other.getId(), "REJECTED");
+        assertThat(other.getStatus()).isEqualTo(HospitalCallStatus.REJECTED);
+    }
+
+    @Test
+    @DisplayName("CONFIRMING은 DIALING 시간 초과 대상이 아니고, 직접 전화로 넘겨받을 수 있으며, 병원 선택 시 취소된다")
+    void confirming_isOpenButNotTimedOut() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        HospitalCall confirming = aiDialingCall(dispatch, 1);
+        confirming.confirming(LocalDateTime.now().plusSeconds(60));
+        HospitalCall handover = aiDialingCall(dispatch, 2);
+        handover.confirming(LocalDateTime.now().plusSeconds(60));
+        HospitalCall accepted = aiDialingCall(dispatch, 3);
+        accepted.accept();
+        entityManager.flush();
+        jdbcTemplate.update("UPDATE hospital_call SET called_at = ? WHERE dispatch_id = ?",
+                LocalDateTime.now().minusSeconds(200), dispatch.getId());
+        entityManager.clear();
+
+        callScheduler.checkDialingTimeout();
+        assertThat(hospitalCallRepository.findById(confirming.getId()).get().getStatus())
+                .isEqualTo(HospitalCallStatus.CONFIRMING);
+
+        mockMvc.perform(post("/api/calls/" + handover.getId() + "/direct").header(PARAMEDIC_HEADER, "1"))
+                .andExpect(status().isOk());
+        HospitalCall handedOver = hospitalCallRepository.findById(handover.getId()).get();
+        assertThat(handedOver.getStatus()).isEqualTo(HospitalCallStatus.DIALING);
+        assertThat(handedOver.getCaller()).isEqualTo(CallCaller.PARAMEDIC);
+
+        mockMvc.perform(post("/api/dispatches/" + dispatch.getId() + "/select")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("hospitalCallId", accepted.getId()))))
+                .andExpect(status().isOk());
+        assertThat(hospitalCallRepository.findById(confirming.getId()).get().getStatus())
+                .isEqualTo(HospitalCallStatus.CANCELLED);
+    }
+
+    @Test
+    @DisplayName("CONFIRMING에 들어가면 이전 waitUntil 대신 확인 마감이 잡히고, 지나면 NO_ANSWER (AI 콜백이 끊긴 경우 안전장치)")
+    void confirmingTimeout() throws Exception {
+        HospitalCall call = aiDialingCall(callingDispatch(), 1);
+        callback(call.getId(), "DOCTOR_CHECKING");
+        LocalDateTime doctorWait = call.getWaitUntil();
+        callback(call.getId(), "CONFIRMING");
+        assertThat(call.getWaitUntil()).isBefore(doctorWait);
+
+        callScheduler.checkDoctorCheckingTimeout();
+        assertThat(call.getStatus()).isEqualTo(HospitalCallStatus.CONFIRMING);
+
+        call.confirming(LocalDateTime.now().minusSeconds(1));
+        callScheduler.checkDoctorCheckingTimeout();
+        assertThat(call.getStatus()).isEqualTo(HospitalCallStatus.NO_ANSWER);
+    }
+
+    @Test
     @DisplayName("waitUntil이 지난 DOCTOR_CHECKING은 스케줄 검사에서 NO_ANSWER가 된다")
     void doctorCheckingTimeout() throws Exception {
         HospitalCall call = aiDialingCall(callingDispatch(), 1);
@@ -338,7 +422,7 @@ class CallLifecycleTest extends IntegrationTestBase {
     }
 
     @Test
-    @DisplayName("AI가 건 DIALING이 90초 넘게 콜백이 없으면 NO_ANSWER, 대원 직접 전화는 그대로")
+    @DisplayName("AI가 건 DIALING이 120초 넘게 콜백이 없으면 NO_ANSWER, 대원 직접 전화는 그대로")
     void dialingTimeout_onlyAiCalls() throws Exception {
         Dispatch dispatch = callingDispatch();
         HospitalCall aiCall = aiDialingCall(dispatch, 1);
@@ -346,7 +430,7 @@ class CallLifecycleTest extends IntegrationTestBase {
         directCall.startDialing(CallCaller.PARAMEDIC);
         entityManager.flush();
         jdbcTemplate.update("UPDATE hospital_call SET called_at = ? WHERE dispatch_id = ?",
-                LocalDateTime.now().minusSeconds(91), dispatch.getId());
+                LocalDateTime.now().minusSeconds(121), dispatch.getId());
         entityManager.clear();
 
         callScheduler.checkDialingTimeout();

@@ -6,6 +6,7 @@ public enum HospitalCallStatus {
     ACCEPTED("수락"),
     REJECTED("거절"),
     DOCTOR_CHECKING("의사 확인 중"),
+    CONFIRMING("수락 확인 중"),
     NO_ANSWER("무응답"),
     CANCELLED("취소됨"),
     SELECTED("선택됨");

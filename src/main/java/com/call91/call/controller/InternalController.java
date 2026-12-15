@@ -32,7 +32,7 @@ public class InternalController {
     // AI가 콜백으로 보낼 수 있는 결과 (DIALING·CANCELLED·SELECTED는 Backend만 정한다)
     private static final Set<HospitalCallStatus> AI_RESULTS = EnumSet.of(
             HospitalCallStatus.ACCEPTED, HospitalCallStatus.REJECTED,
-            HospitalCallStatus.DOCTOR_CHECKING, HospitalCallStatus.NO_ANSWER);
+            HospitalCallStatus.DOCTOR_CHECKING, HospitalCallStatus.CONFIRMING, HospitalCallStatus.NO_ANSWER);
 
     private static final Set<HospitalCallStatus> FINISHED = EnumSet.of(
             HospitalCallStatus.REJECTED, HospitalCallStatus.NO_ANSWER,
@@ -51,7 +51,7 @@ public class InternalController {
      * AI → 서버 콜백: 병원 호출 결과 (응답 4종 분류)
      * POST /internal/ai/call-result
      *
-     * result: ACCEPTED | REJECTED | DOCTOR_CHECKING | NO_ANSWER
+     * result: ACCEPTED | REJECTED | DOCTOR_CHECKING | CONFIRMING | NO_ANSWER
      */
     @PostMapping("/ai/call-result")
     public void handleCallResult(@Valid @RequestBody CallResultCallback callback) {
@@ -63,7 +63,7 @@ public class InternalController {
         HospitalCallStatus toStatus = HospitalCallStatus.valueOf(callback.result());
         if (!AI_RESULTS.contains(toStatus)) {
             throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE,
-                    "AI 콜백 결과는 ACCEPTED, REJECTED, DOCTOR_CHECKING, NO_ANSWER만 허용됩니다: " + toStatus);
+                    "AI 콜백 결과는 ACCEPTED, REJECTED, DOCTOR_CHECKING, CONFIRMING, NO_ANSWER만 허용됩니다: " + toStatus);
         }
 
         // 이미 끝난 호출(취소·선택·Backend 시간 초과 등)에 늦게 도착한 콜백은 정상 상황이다 (오류로 보지 않음)

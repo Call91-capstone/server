@@ -172,6 +172,12 @@ public class HospitalCall extends BaseTimeEntity {
         this.waitUntil = waitUntil;
     }
 
+    // 수락 같은 말을 AI가 "네/아니요"로 다시 묻는 중. 아직 응답 전이므로 respondedAt은 두지 않는다
+    public void confirming(LocalDateTime waitUntil) {
+        this.status = HospitalCallStatus.CONFIRMING;
+        this.waitUntil = waitUntil;
+    }
+
     public void noAnswer() {
         this.status = HospitalCallStatus.NO_ANSWER;
         this.respondedAt = LocalDateTime.now();

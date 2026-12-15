@@ -62,7 +62,7 @@ public class CallService {
     // 아직 끝나지 않은 호출 (취소 대상)
     private static final Set<HospitalCallStatus> OPEN_STATUSES = EnumSet.of(
             HospitalCallStatus.QUEUED, HospitalCallStatus.DIALING,
-            HospitalCallStatus.DOCTOR_CHECKING, HospitalCallStatus.ACCEPTED);
+            HospitalCallStatus.DOCTOR_CHECKING, HospitalCallStatus.CONFIRMING, HospitalCallStatus.ACCEPTED);
 
     public CallService(DispatchRepository dispatchRepository,
                       HospitalCallRepository hospitalCallRepository,

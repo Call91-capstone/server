@@ -30,6 +30,9 @@ public class CallStateMachine {
     // AI가 의사 확인 중 180초 뒤 NO_ANSWER를 보내므로 같은 값으로 맞춘다 (직접 전화 결과도 동일)
     public static final Duration DOCTOR_CHECKING_WAIT = Duration.ofSeconds(180);
 
+    // AI는 수락 재확인 20초 뒤 DOCTOR_CHECKING을 보낸다. 그 콜백마저 안 오면(AI 재시작 등) 이 시간 뒤 NO_ANSWER
+    public static final Duration CONFIRMING_WAIT = Duration.ofSeconds(60);
+
     private final HospitalCallRepository hospitalCallRepository;
     private final CallEventRepository callEventRepository;
 
@@ -46,12 +49,22 @@ public class CallStateMachine {
                     HospitalCallStatus.ACCEPTED,
                     HospitalCallStatus.REJECTED,
                     HospitalCallStatus.DOCTOR_CHECKING,
+                    HospitalCallStatus.CONFIRMING,
                     HospitalCallStatus.NO_ANSWER,
                     HospitalCallStatus.CANCELLED
             ),
             HospitalCallStatus.DOCTOR_CHECKING, EnumSet.of(
                     HospitalCallStatus.ACCEPTED,
                     HospitalCallStatus.REJECTED,
+                    HospitalCallStatus.CONFIRMING,
+                    HospitalCallStatus.NO_ANSWER,
+                    HospitalCallStatus.CANCELLED
+            ),
+            // 수락 재확인: "네" → ACCEPTED, "아니요" → REJECTED 등, 20초 대답 없음 → DOCTOR_CHECKING
+            HospitalCallStatus.CONFIRMING, EnumSet.of(
+                    HospitalCallStatus.ACCEPTED,
+                    HospitalCallStatus.REJECTED,
+                    HospitalCallStatus.DOCTOR_CHECKING,
                     HospitalCallStatus.NO_ANSWER,
                     HospitalCallStatus.CANCELLED
             ),
@@ -141,6 +154,9 @@ public class CallStateMachine {
             case DOCTOR_CHECKING:
                 hospitalCall.doctorChecking(LocalDateTime.now().plus(DOCTOR_CHECKING_WAIT));
                 break;
+            case CONFIRMING:
+                hospitalCall.confirming(LocalDateTime.now().plus(CONFIRMING_WAIT));
+                break;
             default:
                 // DIALING은 startDialing에서 처리 (caller 필요)
                 break;
@@ -156,8 +172,8 @@ public class CallStateMachine {
     public void startDialing(HospitalCall hospitalCall, CallCaller caller) {
         HospitalCallStatus fromStatus = hospitalCall.getStatus();
 
-        // AI가 걸고 있는 호출을 대원이 넘겨받는 경우만 DIALING → DIALING 허용
-        boolean handover = fromStatus == HospitalCallStatus.DIALING
+        // AI가 걸고 있는 호출(발신 중·수락 확인 중)을 대원이 넘겨받는 경우만 DIALING으로 허용
+        boolean handover = (fromStatus == HospitalCallStatus.DIALING || fromStatus == HospitalCallStatus.CONFIRMING)
                 && hospitalCall.getCaller() == CallCaller.AI && caller == CallCaller.PARAMEDIC;
         if (!handover && !canTransition(fromStatus, HospitalCallStatus.DIALING)) {
             throw new BusinessException(ErrorCode.INVALID_CALL_STATUS_TRANSITION,

@@ -40,8 +40,9 @@ public class CallScheduler {
     private final CallService callService;
     private final TransactionTemplate transactionTemplate;
 
-    // AI 무응답 40초 + 수락 재확인 20초 + 여유. 넘으면 AI 콜백이 사라진 것으로 본다 (AI 재시작 등)
-    static final Duration DIALING_TIMEOUT = Duration.ofSeconds(90);
+    // AI는 울림 ~30초 + 대본 ~16초 + 대본 뒤 40초(최대 ~86초)에 스스로 NO_ANSWER를 보낸다. 이건 AI 콜백이 사라졌을 때의 안전장치
+    // CONFIRMING은 여기서 보지 않는다 (waitUntil로 따로 시간 초과, checkDoctorCheckingTimeout)
+    static final Duration DIALING_TIMEOUT = Duration.ofSeconds(120);
 
     // 전부 거절·무응답일 때 한 번에 부르는 최대 병원 수 (팀 결정 2026-12-12)
     static final int ALL_FAILED_BATCH_SIZE = 5;
@@ -170,15 +171,17 @@ public class CallScheduler {
     }
 
     /**
-     * DOCTOR_CHECKING 타임아웃 체크
+     * DOCTOR_CHECKING·CONFIRMING 타임아웃 체크
      * - waitUntil 시간 초과 시 NO_ANSWER로 전이
      */
     public void checkDoctorCheckingTimeout() {
         LocalDateTime now = LocalDateTime.now();
 
-        for (HospitalCall call : hospitalCallRepository.findByStatus(HospitalCallStatus.DOCTOR_CHECKING)) {
-            if (call.getWaitUntil() != null && now.isAfter(call.getWaitUntil())) {
-                timeOut(call.getId(), HospitalCallStatus.DOCTOR_CHECKING);
+        for (HospitalCallStatus waiting : List.of(HospitalCallStatus.DOCTOR_CHECKING, HospitalCallStatus.CONFIRMING)) {
+            for (HospitalCall call : hospitalCallRepository.findByStatus(waiting)) {
+                if (call.getWaitUntil() != null && now.isAfter(call.getWaitUntil())) {
+                    timeOut(call.getId(), waiting);
+                }
             }
         }
     }
