@@ -9,15 +9,23 @@ import com.call91.dispatch.repository.DispatchRepository;
 import com.call91.global.error.BusinessException;
 import com.call91.global.error.ErrorCode;
 import com.call91.patient.domain.PatientRecord;
+import com.call91.patient.domain.VitalSignLog;
 import com.call91.patient.dto.UpdatePatientRequest;
+import com.call91.patient.dto.VitalSignResponse;
 import com.call91.patient.dto.VoiceUploadResponse;
 import com.call91.patient.repository.PatientRecordRepository;
+import com.call91.patient.repository.VitalSignLogRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 환자 정보 처리 서비스
@@ -34,15 +42,74 @@ public class PatientService {
     private final PatientRecordRepository patientRecordRepository;
     private final AiClient aiClient;
     private final ObjectMapper objectMapper;
+    private final VitalSignLogRepository vitalSignLogRepository;
+
+    // AI items 중 활력징후 키 (이송 중 다시 말한 값만 시간순으로 남긴다)
+    private static final List<String> VITAL_KEYS = List.of(
+            "bloodPressure", "pulse", "spo2", "respiratoryRate", "temperature", "oxygen", "consciousness", "gcs");
 
     public PatientService(DispatchRepository dispatchRepository,
                          PatientRecordRepository patientRecordRepository,
                          AiClient aiClient,
-                         ObjectMapper objectMapper) {
+                         ObjectMapper objectMapper,
+                         VitalSignLogRepository vitalSignLogRepository) {
         this.dispatchRepository = dispatchRepository;
         this.patientRecordRepository = patientRecordRepository;
         this.aiClient = aiClient;
         this.objectMapper = objectMapper;
+        this.vitalSignLogRepository = vitalSignLogRepository;
+    }
+
+    /**
+     * 이송 중 다시 말한 활력징후 녹음 → AI 추출 → 활력징후만 한 줄 추가
+     * - 녹음은 저장하지 않고 AI로만 넘긴다. 환자 정보(PatientRecord)·KTAS는 바꾸지 않는다
+     */
+    public VitalSignResponse recordVitalsFromAudio(Long dispatchId, byte[] audio) {
+        Dispatch dispatch = dispatchRepository.findById(dispatchId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.DISPATCH_NOT_FOUND));
+
+        ExtractResponse aiResponse = aiClient.extractFromAudio(audio).block();
+        Map<String, Object> vitals = new LinkedHashMap<>();
+        if (aiResponse != null && aiResponse.items() != null) {
+            for (String key : VITAL_KEYS) {
+                Object value = aiResponse.items().get(key);
+                if (value != null) {
+                    vitals.put(key, value);
+                }
+            }
+        }
+        if (vitals.isEmpty()) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE, "활력징후를 알아듣지 못했습니다. 다시 말해 주세요.");
+        }
+
+        try {
+            VitalSignLog saved = vitalSignLogRepository.save(new VitalSignLog(
+                    dispatch, objectMapper.writeValueAsString(vitals), aiResponse.transcript()));
+            return new VitalSignResponse(saved.getId(), saved.getRecordedAt(), vitals, saved.getTranscript());
+        } catch (JsonProcessingException e) {
+            throw new BusinessException(ErrorCode.INTERNAL_SERVER_ERROR, "활력징후 저장 실패");
+        }
+    }
+
+    /**
+     * 활력징후 기록 (오래된 것부터)
+     */
+    @Transactional(readOnly = true)
+    public List<VitalSignResponse> getVitals(Long dispatchId) {
+        if (!dispatchRepository.existsById(dispatchId)) {
+            throw new BusinessException(ErrorCode.DISPATCH_NOT_FOUND);
+        }
+        return vitalSignLogRepository.findByDispatchIdOrderByRecordedAtAsc(dispatchId).stream()
+                .map(log -> new VitalSignResponse(log.getId(), log.getRecordedAt(), parseVitals(log.getVitals()), log.getTranscript()))
+                .toList();
+    }
+
+    private Map<String, Object> parseVitals(String json) {
+        try {
+            return objectMapper.readValue(json, new TypeReference<>() { });
+        } catch (JsonProcessingException e) {
+            throw new BusinessException(ErrorCode.INTERNAL_SERVER_ERROR, "활력징후 기록을 읽지 못했습니다.");
+        }
     }
 
     /**

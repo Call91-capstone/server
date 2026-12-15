@@ -6,6 +6,7 @@ import com.call91.global.web.CurrentParamedic;
 import com.call91.patient.domain.PatientRecord;
 import com.call91.patient.dto.UpdatePatientRequest;
 import com.call91.patient.dto.VoiceUploadRequest;
+import com.call91.patient.dto.VitalSignResponse;
 import com.call91.patient.dto.VoiceUploadResponse;
 import com.call91.patient.service.PatientService;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -15,6 +16,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.util.List;
 
 @Tag(name = "Patient", description = "환자 정보 관리 API")
 @RestController
@@ -63,6 +65,31 @@ public class PatientController {
             throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE, "녹음 파일이 비어 있습니다.");
         }
         return patientService.processVoiceAudio(dispatchId, audio.getBytes());
+    }
+
+    /**
+     * 이송 중 활력징후 다시 말하기 (녹음) → 활력징후만 한 줄 추가
+     * POST /api/dispatches/{dispatchId}/vitals/voice  (form-data: audio)
+     */
+    @PostMapping(value = "/vitals/voice", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public VitalSignResponse uploadVitalsVoice(
+            @PathVariable Long dispatchId,
+            @CurrentParamedic Long paramedicId,
+            @RequestPart("audio") MultipartFile audio
+    ) throws IOException {
+        if (audio.isEmpty()) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE, "녹음 파일이 비어 있습니다.");
+        }
+        return patientService.recordVitalsFromAudio(dispatchId, audio.getBytes());
+    }
+
+    /**
+     * 활력징후 기록 (시간순, 그래프용)
+     * GET /api/dispatches/{dispatchId}/vitals
+     */
+    @GetMapping("/vitals")
+    public List<VitalSignResponse> getVitals(@PathVariable Long dispatchId) {
+        return patientService.getVitals(dispatchId);
     }
 
     /**

@@ -105,6 +105,66 @@ class PatientControllerTest extends IntegrationTestBase {
                 .andExpect(jsonPath("$.ktasLevel").value(3));
     }
 
+    private Long newDispatch() throws Exception {
+        String body = mockMvc.perform(post("/api/dispatches")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(TestFixtures.createDispatchRequest())))
+                .andReturn().getResponse().getContentAsString();
+        return objectMapper.readTree(body).get("id").asLong();
+    }
+
+    @Test
+    @DisplayName("이송 중 다시 말한 활력징후는 활력징후만 시간순으로 쌓이고, 활력징후가 없으면 400")
+    void vitalsVoice_appendsAndLists() throws Exception {
+        Long dispatchId = newDispatch();
+        MockMultipartFile wav = new MockMultipartFile("audio", "vitals.wav", "audio/wav", new byte[]{1, 2, 3});
+
+        mockAiServer.enqueueExtractAudioItems("{\"age\": 70, \"pulse\": 110, \"spo2\": 92, \"respiratoryRate\": 24}", "맥박 110 산소포화도 92 호흡 24");
+        mockMvc.perform(multipart("/api/dispatches/" + dispatchId + "/vitals/voice").file(wav).header(PARAMEDIC_HEADER, "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.vitals.pulse").value(110))
+                .andExpect(jsonPath("$.vitals.age").doesNotExist());
+
+        mockAiServer.enqueueExtractAudioItems("{\"pulse\": 130, \"temperature\": 38.2, \"oxygen\": true}", "맥박 130 체온 38.2 산소 투여 중");
+        mockMvc.perform(multipart("/api/dispatches/" + dispatchId + "/vitals/voice").file(wav).header(PARAMEDIC_HEADER, "1"))
+                .andExpect(status().isOk());
+
+        mockAiServer.enqueueExtractAudioItems("{\"age\": 70}", "칠십 세");
+        mockMvc.perform(multipart("/api/dispatches/" + dispatchId + "/vitals/voice").file(wav).header(PARAMEDIC_HEADER, "1"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(get("/api/dispatches/" + dispatchId + "/vitals").header(PARAMEDIC_HEADER, "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].vitals.pulse").value(110))
+                .andExpect(jsonPath("$[1].vitals.pulse").value(130))
+                .andExpect(jsonPath("$[1].vitals.temperature").value(38.2))
+                .andExpect(jsonPath("$[1].vitals.oxygen").value(true))
+                .andExpect(jsonPath("$[1].transcript").value("맥박 130 체온 38.2 산소 투여 중"));
+    }
+
+    @Test
+    @DisplayName("PUT /patient의 vitalSigns에 호흡수·체온·산소 투여가 그대로 저장된다")
+    void confirmPatient_storesNews2Vitals() throws Exception {
+        Long dispatchId = newDispatch();
+        mockAiServer.enqueueExtractSuccess(null, "CARDIAC_ARREST");
+        mockMvc.perform(post("/api/dispatches/" + dispatchId + "/voice")
+                        .header(PARAMEDIC_HEADER, "1").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new VoiceUploadRequest(TestFixtures.voiceTranscript()))))
+                .andExpect(status().isOk());
+        mockMvc.perform(put("/api/dispatches/" + dispatchId + "/patient")
+                        .header(PARAMEDIC_HEADER, "1").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"vitalSigns\": {\"pulse\": 100, \"respiratoryRate\": 22, \"temperature\": 37.8, \"oxygen\": false}}"))
+                .andExpect(status().isOk());
+
+        String vitals = patientRecordRepository.findByDispatchId(dispatchId).get().getVitalSigns();
+        var node = objectMapper.readTree(vitals);
+        assertThat(node.get("respiratoryRate").asInt()).isEqualTo(22);
+        assertThat(node.get("temperature").asDouble()).isEqualTo(37.8);
+        assertThat(node.get("oxygen").asBoolean()).isFalse();
+    }
+
     @Test
     @DisplayName("AI 서버 에러 시 500 에러를 반환한다")
     void shouldReturn500_whenAiServerError() throws Exception {

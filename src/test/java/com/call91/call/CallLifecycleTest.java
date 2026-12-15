@@ -1,5 +1,6 @@
 package com.call91.call;
 
+import com.call91.hospital.domain.Hospital;
 import com.call91.IntegrationTestBase;
 import com.call91.call.domain.CallCaller;
 import com.call91.call.domain.HospitalCall;
@@ -63,6 +64,7 @@ class CallLifecycleTest extends IntegrationTestBase {
     @Autowired private CallScheduler callScheduler;
     @Autowired private CallStateMachine callStateMachine;
     @Autowired private JdbcTemplate jdbcTemplate;
+    @Autowired private com.call91.dispatch.repository.DispatchLocationRepository dispatchLocationRepository;
     @Autowired private EntityManager entityManager;
     @Autowired private com.call91.call.service.CallService callService;
 
@@ -106,7 +108,7 @@ class CallLifecycleTest extends IntegrationTestBase {
         String calls = "SELECT id FROM hospital_call WHERE dispatch_id = ?";
         jdbcTemplate.update("DELETE FROM call_event WHERE hospital_call_id IN (" + calls + ")", dispatchId);
         jdbcTemplate.update("DELETE FROM summary_message WHERE hospital_call_id IN (" + calls + ")", dispatchId);
-        for (String table : java.util.List.of("hospital_call", "patient_record", "dispatch_location", "arrival_comparison")) {
+        for (String table : java.util.List.of("hospital_call", "patient_record", "dispatch_location", "arrival_comparison", "vital_sign_log")) {
             jdbcTemplate.update("DELETE FROM " + table + " WHERE dispatch_id = ?", dispatchId);
         }
         jdbcTemplate.update("DELETE FROM dispatch WHERE id = ?", dispatchId);
@@ -233,11 +235,15 @@ class CallLifecycleTest extends IntegrationTestBase {
         PatientRecord record = new PatientRecord(dispatch);
         record.updateFromAiExtraction("가짜 녹취",
                 "{\"age\":70,\"chiefComplaint\":\"심정지\",\"surgeryHistory\":[\"AI수술\"],\"cprMinutes\":5,\"extra\":{\"witnessed\":true},\"medications\":[\"AI약\"]}", "[]");
-        record.updatePatientInfo(72, "M", "", "무반응", "{\"pulse\":40}", true, "와파린, 아스피린", " ",
+        record.updatePatientInfo(72, "M", "", "무반응",
+                "{\"pulse\":40,\"respiratoryRate\":28,\"temperature\":38.5,\"oxygen\":true}", true, "와파린, 아스피린", " ",
                 LocalDateTime.of(2026, 12, 14, 19, 39));
         patientRecordRepository.save(record);
         HospitalCall call = hospitalCallRepository.save(
                 new HospitalCall(dispatch, hospitalRepository.findById(1L).get(), 1, 5.0, 15, null));
+        // 구급차가 움직여 앱이 보낸 최신 GPS: 병원 1(35.1763, 128.0958)에서 북쪽 약 5.6km
+        Hospital h1 = hospitalRepository.findById(1L).get();
+        dispatchLocationRepository.save(new com.call91.dispatch.domain.DispatchLocation(dispatch, h1.getLat() + 0.05, h1.getLng(), null, null));
         drainAiRequests();
         mockAiServer.enqueueCallSuccess();
 
@@ -247,7 +253,9 @@ class CallLifecycleTest extends IntegrationTestBase {
         try {
             RecordedRequest request = mockAiServer.takeRequest(5);
             assertThat(request).isNotNull();
-            var script = objectMapper.readTree(request.getBody().readUtf8()).get("script");
+            var body = objectMapper.readTree(request.getBody().readUtf8());
+            var script = body.get("script");
+            assertThat(body.get("etaMin").asInt()).as("계획 때 값(15분)이 아니라 최신 GPS 위치에서 다시 계산 (약 5.6km, 60km/h)").isEqualTo(6);
             assertThat(script.get("age").asInt()).as("대원 확정 값이 AI 값을 덮어씀").isEqualTo(72);
             assertThat(script.get("cprMinutes").asInt()).isEqualTo(5);
             assertThat(script.get("extra").get("witnessed").asBoolean()).isTrue();
@@ -256,6 +264,9 @@ class CallLifecycleTest extends IntegrationTestBase {
                     .containsExactly("와파린", "아스피린");
             assertThat(script.get("onsetTime").asText()).startsWith("2026-12-14T19:39");
             assertThat(script.get("vitalSigns").get("pulse").asInt()).as("문자열이 아니라 객체").isEqualTo(40);
+            assertThat(script.get("vitalSigns").get("respiratoryRate").asInt()).isEqualTo(28);
+            assertThat(script.get("vitalSigns").get("temperature").asDouble()).isEqualTo(38.5);
+            assertThat(script.get("vitalSigns").get("oxygen").asBoolean()).isTrue();
             assertThat(script.get("chiefComplaint").asText()).as("빈 값은 AI 값을 지우지 않음").isEqualTo("심정지");
             assertThat(script.get("surgeryHistory").get(0).asText()).isEqualTo("AI수술");
             assertThat(script.has("onsetAt")).isFalse();

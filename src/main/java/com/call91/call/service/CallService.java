@@ -10,8 +10,10 @@ import com.call91.call.repository.HospitalCallRepository;
 import com.call91.dispatch.domain.Dispatch;
 import com.call91.dispatch.domain.DispatchCallMode;
 import com.call91.dispatch.domain.DispatchStatus;
+import com.call91.dispatch.repository.DispatchLocationRepository;
 import com.call91.dispatch.repository.DispatchRepository;
 import com.call91.dispatch.service.DispatchService;
+import com.call91.global.common.GeoUtil;
 import com.call91.global.error.BusinessException;
 import com.call91.global.error.ErrorCode;
 import com.call91.patient.domain.PatientRecord;
@@ -58,6 +60,7 @@ public class CallService {
     private final AiClient aiClient;
     private final ObjectMapper objectMapper;
     private final DispatchService dispatchService;
+    private final DispatchLocationRepository dispatchLocationRepository;
 
     // 아직 끝나지 않은 호출 (취소 대상)
     private static final Set<HospitalCallStatus> OPEN_STATUSES = EnumSet.of(
@@ -71,7 +74,8 @@ public class CallService {
                       CallStateMachine callStateMachine,
                       AiClient aiClient,
                       ObjectMapper objectMapper,
-                      DispatchService dispatchService) {
+                      DispatchService dispatchService,
+                      DispatchLocationRepository dispatchLocationRepository) {
         this.dispatchRepository = dispatchRepository;
         this.hospitalCallRepository = hospitalCallRepository;
         this.patientRecordRepository = patientRecordRepository;
@@ -80,6 +84,7 @@ public class CallService {
         this.aiClient = aiClient;
         this.objectMapper = objectMapper;
         this.dispatchService = dispatchService;
+        this.dispatchLocationRepository = dispatchLocationRepository;
     }
 
     /**
@@ -197,8 +202,22 @@ public class CallService {
         return new CallRequest(
                 hospitalCall.getId(),
                 hospitalCall.getHospital().getPhone(),
-                script
+                script,
+                etaAtCallTime(hospitalCall)
         );
+    }
+
+    // 이보다 오래된 GPS 위치는 지금 위치로 보지 않는다
+    private static final java.time.Duration LOCATION_FRESH = java.time.Duration.ofMinutes(5);
+
+    // 통화 시점의 도착 예상 시간: 앱이 최근 보낸 GPS 위치가 있으면 그 위치에서 다시 계산, 없으면 호출 계획 때(출발 위치) 값
+    private Integer etaAtCallTime(HospitalCall hospitalCall) {
+        return dispatchLocationRepository.findTopByDispatchIdOrderByRecordedAtDesc(hospitalCall.getDispatch().getId())
+                .filter(loc -> loc.getRecordedAt().isAfter(java.time.LocalDateTime.now().minus(LOCATION_FRESH)))
+                // 병원 바로 앞이어도 "약 0분"이라고 말하지 않게 최소 1분
+                .map(loc -> Math.max(1, GeoUtil.calculateEta(GeoUtil.calculateDistance(loc.getLat(), loc.getLng(),
+                        hospitalCall.getHospital().getLat(), hospitalCall.getHospital().getLng()))))
+                .orElse(hospitalCall.getEtaMin());
     }
 
     private ObjectNode parseAiExtracted(String aiExtracted) {

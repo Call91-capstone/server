@@ -9,6 +9,7 @@ import com.call91.patient.repository.PatientRecordRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -30,6 +31,9 @@ public abstract class IntegrationTestBase {
 
     @Autowired
     protected WebApplicationContext context;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplateForCleanup;
 
     @Autowired(required = false)
     protected DispatchRepository dispatchRepository;
@@ -84,6 +88,9 @@ public abstract class IntegrationTestBase {
         if (patientRecordRepository != null) {
             patientRecordRepository.deleteAll();
         }
+        // 출동을 참조하는 표 (활력징후·위치)를 먼저 지운다
+        jdbcTemplateForCleanup.update("DELETE FROM vital_sign_log");
+        jdbcTemplateForCleanup.update("DELETE FROM dispatch_location");
         if (dispatchRepository != null) {
             dispatchRepository.deleteAll();
         }

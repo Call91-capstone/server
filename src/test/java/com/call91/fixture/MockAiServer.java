@@ -118,6 +118,19 @@ public class MockAiServer {
     }
 
     /**
+     * AI 음성 추출(/extract/audio) 성공 응답 - items를 직접 정한다 (활력징후 기록 테스트용)
+     */
+    public void enqueueExtractAudioItems(String itemsJson, String transcript) {
+        mockWebServer.enqueue(new MockResponse()
+                .setResponseCode(200)
+                .setHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .setBody(String.format("""
+                    {"ktasLevel": null, "category": "OTHER", "warnings": [], "items": %s,
+                     "missing": [], "questions": null, "transcript": "%s"}
+                    """, itemsJson, transcript)));
+    }
+
+    /**
      * 임의 상태 코드 응답 설정 (예: /extract/audio 503, /call 400)
      */
     public void enqueueError(int statusCode) {
