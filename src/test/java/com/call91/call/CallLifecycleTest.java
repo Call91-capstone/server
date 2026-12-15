@@ -359,6 +359,56 @@ class CallLifecycleTest extends IntegrationTestBase {
         assertThat(other.getStatus()).isEqualTo(HospitalCallStatus.REJECTED);
     }
 
+    private void acceptorCallback(Long callId, String acceptor) throws Exception {
+        java.util.Map<String, Object> body = new java.util.HashMap<>();
+        body.put("callId", callId);
+        body.put("result", "ACCEPTED");
+        body.put("transcript", "네, 가능합니다 / 네 / " + acceptor);
+        body.put("acceptor", acceptor);
+        body.put("spokenScript", null);
+        mockMvc.perform(post("/internal/ai/call-result")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("수락 뒤 다시 온 ACCEPTED는 상태를 두고 수락자만 저장한다 (선택된 뒤에도), 대본은 콜백마다 남고 빈 값이 덮지 않는다")
+    void acceptorCallback_savedEvenAfterSelect() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        HospitalCall call = aiDialingCall(dispatch, 1);
+        mockMvc.perform(post("/internal/ai/call-result")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("callId", call.getId(), "result", "ACCEPTED",
+                                "transcript", "네, 가능합니다 / 네", "spokenScript", "119 구급대 응급환자 수용 문의입니다."))))
+                .andExpect(status().isOk());
+
+        acceptorCallback(call.getId(), "응급의학과 김가짜 간호사입니다");
+        assertThat(call.getStatus()).isEqualTo(HospitalCallStatus.ACCEPTED);
+        assertThat(call.getAcceptor()).isEqualTo("응급의학과 김가짜 간호사입니다");
+        assertThat(call.getSpokenScript()).isEqualTo("119 구급대 응급환자 수용 문의입니다.");
+        mockMvc.perform(get("/api/dispatches/" + dispatch.getId() + "/calls").header(PARAMEDIC_HEADER, "1"))
+                .andExpect(jsonPath("$[0].acceptor").value("응급의학과 김가짜 간호사입니다"));
+
+        // 수락자 없이 ACCEPTED가 또 와도(AI 재시도 등) 지워지지 않는다
+        callback(call.getId(), "ACCEPTED");
+        assertThat(call.getAcceptor()).isEqualTo("응급의학과 김가짜 간호사입니다");
+
+        // 대원이 먼저 선택한 뒤에 수락자가 와도 남긴다
+        HospitalCall selected = aiDialingCall(dispatch, 2);
+        selected.accept();
+        selected.select();
+        acceptorCallback(selected.getId(), "외상센터 박가짜 수간호사");
+        assertThat(selected.getStatus()).isEqualTo(HospitalCallStatus.SELECTED);
+        assertThat(selected.getAcceptor()).isEqualTo("외상센터 박가짜 수간호사");
+
+        // 취소된 호출에 온 ACCEPTED는 여전히 무시
+        HospitalCall cancelled = aiDialingCall(dispatch, 3);
+        cancelled.cancel();
+        acceptorCallback(cancelled.getId(), "누군가");
+        assertThat(cancelled.getAcceptor()).isNull();
+    }
+
     @Test
     @DisplayName("CONFIRMING은 DIALING 시간 초과 대상이 아니고, 직접 전화로 넘겨받을 수 있으며, 병원 선택 시 취소된다")
     void confirming_isOpenButNotTimedOut() throws Exception {

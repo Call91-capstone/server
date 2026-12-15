@@ -102,10 +102,14 @@ public class PatientService {
 
         // Dispatch에 KTAS 레벨과 응급 카테고리 설정
         EmergencyCategory category = EmergencyCategory.valueOf(aiResponse.category());
-        dispatch.confirmPatientInfo(aiResponse.ktasLevel(), category);
+        // AI는 대원이 KTAS를 직접 말했을 때만 숫자를 준다. null이면 대원이 고른 값을 지우지 않고,
+        // 호출을 시작한 뒤에는 바꾸지 않는다 (PUT /patient와 같은 규칙, 스케줄러가 중간에 다른 정책을 쓰지 않게)
+        Integer ktasLevel = aiResponse.ktasLevel() != null && dispatch.getStatus() == DispatchStatus.VOICE
+                ? aiResponse.ktasLevel() : dispatch.getKtasLevel();
+        dispatch.confirmPatientInfo(ktasLevel, category);
 
         log.info("Voice processed: dispatchId={}, ktasLevel={}, category={}",
-                dispatchId, aiResponse.ktasLevel(), category);
+                dispatchId, ktasLevel, category);
 
         return new VoiceUploadResponse(
                 aiResponse.ktasLevel(),

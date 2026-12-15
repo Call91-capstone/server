@@ -15,7 +15,7 @@ public record UpdatePatientRequest(
         String medications,
         String surgeryHistory,
         LocalDateTime onsetAt,
-        // 대원이 확인한 KTAS (1~5). 없으면 AI 추정값 유지
+        // 대원이 고른 KTAS (1~5). 없으면 지금 값 유지 (AI는 대원이 직접 말했을 때만 준다)
         @Min(1) @Max(5) Integer ktasLevel
 ) {
 }

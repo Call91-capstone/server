@@ -64,6 +64,12 @@ public class HospitalCall extends BaseTimeEntity {
     @Column(name = "recording_url", length = 500)
     private String recordingUrl;
 
+    @Column(columnDefinition = "TEXT")
+    private String acceptor;
+
+    @Column(name = "spoken_script", columnDefinition = "TEXT")
+    private String spokenScript;
+
     @Column(name = "conveyed_info", columnDefinition = "TEXT")
     private String conveyedInfo;
 
@@ -199,8 +205,19 @@ public class HospitalCall extends BaseTimeEntity {
         this.endedAt = LocalDateTime.now();
     }
 
-    public void updateCallResult(String transcript, String recordingUrl) {
-        this.transcript = transcript;
-        this.recordingUrl = recordingUrl;
+    // 비어 있는 값은 이전 값을 둔다 (콜백이 여러 번 오므로)
+    public void updateCallResult(String transcript, String recordingUrl, String acceptor, String spokenScript) {
+        if (transcript != null) this.transcript = transcript;
+        if (recordingUrl != null) this.recordingUrl = recordingUrl;
+        if (acceptor != null) this.acceptor = acceptor;
+        if (spokenScript != null) this.spokenScript = spokenScript;
+    }
+
+    public String getAcceptor() {
+        return acceptor;
+    }
+
+    public String getSpokenScript() {
+        return spokenScript;
     }
 }

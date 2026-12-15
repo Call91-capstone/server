@@ -64,7 +64,8 @@ public class CallController {
                         call.getEtaMin(),
                         call.getCalledAt(),
                         call.getRespondedAt(),
-                        call.getWaitUntil()
+                        call.getWaitUntil(),
+                        call.getAcceptor()
                 ))
                 .collect(Collectors.toList());
     }

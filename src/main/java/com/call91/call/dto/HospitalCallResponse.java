@@ -18,6 +18,7 @@ public record HospitalCallResponse(
         Integer etaMin,
         LocalDateTime calledAt,
         LocalDateTime respondedAt,
-        LocalDateTime waitUntil
+        LocalDateTime waitUntil,
+        String acceptor // 수락한 사람이 말한 이름·직책 (음성 인식 그대로, 없으면 null)
 ) {
 }

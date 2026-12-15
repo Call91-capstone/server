@@ -75,6 +75,37 @@ class PatientControllerTest extends IntegrationTestBase {
     }
 
     @Test
+    @DisplayName("AI가 KTAS를 안 주면(null) 응답도 null이고, 대원이 고른 KTAS는 음성을 다시 올려도 지워지지 않는다")
+    void voiceWithoutKtas_keepsParamedicChoice() throws Exception {
+        String createResponse = mockMvc.perform(post("/api/dispatches")
+                        .header(PARAMEDIC_HEADER, "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(TestFixtures.createDispatchRequest())))
+                .andReturn().getResponse().getContentAsString();
+        Long dispatchId = objectMapper.readTree(createResponse).get("id").asLong();
+        String voice = objectMapper.writeValueAsString(new VoiceUploadRequest(TestFixtures.voiceTranscript()));
+
+        mockAiServer.enqueueExtractSuccess(null, "CARDIAC_ARREST");
+        mockMvc.perform(post("/api/dispatches/" + dispatchId + "/voice")
+                        .header(PARAMEDIC_HEADER, "1").contentType(MediaType.APPLICATION_JSON).content(voice))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ktasLevel").doesNotExist());
+
+        mockMvc.perform(put("/api/dispatches/" + dispatchId + "/patient")
+                        .header(PARAMEDIC_HEADER, "1").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ktasLevel\": 3}"))
+                .andExpect(status().isOk());
+
+        mockAiServer.enqueueExtractSuccess(null, "CARDIAC_ARREST");
+        mockMvc.perform(post("/api/dispatches/" + dispatchId + "/voice")
+                        .header(PARAMEDIC_HEADER, "1").contentType(MediaType.APPLICATION_JSON).content(voice))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/dispatches/" + dispatchId).header(PARAMEDIC_HEADER, "1"))
+                .andExpect(jsonPath("$.ktasLevel").value(3));
+    }
+
+    @Test
     @DisplayName("AI 서버 에러 시 500 에러를 반환한다")
     void shouldReturn500_whenAiServerError() throws Exception {
         // given - 출동 생성

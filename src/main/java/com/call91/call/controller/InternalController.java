@@ -66,6 +66,15 @@ public class InternalController {
                     "AI 콜백 결과는 ACCEPTED, REJECTED, DOCTOR_CHECKING, CONFIRMING, NO_ANSWER만 허용됩니다: " + toStatus);
         }
 
+        // 수락 확정 뒤 AI가 수락자 이름·직책을 받아 같은 ACCEPTED를 한 번 더 보낸다. 대원이 이미 선택했어도 수락자는 남긴다
+        if (toStatus == HospitalCallStatus.ACCEPTED && call.getCaller() == CallCaller.AI
+                && (call.getStatus() == HospitalCallStatus.ACCEPTED || call.getStatus() == HospitalCallStatus.SELECTED)) {
+            call.updateCallResult(callback.transcript(), callback.recordingUrl(),
+                    callback.acceptor(), callback.spokenScript());
+            log.info("Acceptor received: callId={}, status={}", call.getId(), call.getStatus());
+            return;
+        }
+
         // 이미 끝난 호출(취소·선택·Backend 시간 초과 등)에 늦게 도착한 콜백은 정상 상황이다 (오류로 보지 않음)
         if (FINISHED.contains(call.getStatus())) {
             log.warn("Late AI callback ignored: callId={}, status={}, result={}",
@@ -84,7 +93,8 @@ public class InternalController {
         callStateMachine.transition(call, toStatus, CallEventReason.AI_RESULT);
 
         // 녹취 정보 저장
-        call.updateCallResult(callback.transcript(), callback.recordingUrl());
+        call.updateCallResult(callback.transcript(), callback.recordingUrl(),
+                callback.acceptor(), callback.spokenScript());
 
         log.info("AI call result received: callId={}, result={}", callback.callId(), callback.result());
     }
