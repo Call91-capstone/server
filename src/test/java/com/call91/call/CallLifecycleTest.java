@@ -641,6 +641,17 @@ class CallLifecycleTest extends IntegrationTestBase {
                 .andExpect(jsonPath("$[1].teamName").isNotEmpty());
 
         mockMvc.perform(get("/api/hospitals/999999/requests")).andExpect(status().isNotFound());
+
+        // 출동이 끝나면 선택됐던 호출(SELECTED)도 진행 중 목록에서 빠지고, 전체 기록에는 남는다
+        urgent.accept();
+        urgent.select();
+        ktas1.close();
+        entityManager.flush();
+        mockMvc.perform(get("/api/hospitals/1/requests"))
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].callId").value(older.getId()));
+        mockMvc.perform(get("/api/hospitals/1/requests?active=false"))
+                .andExpect(jsonPath("$[?(@.callId == " + urgent.getId() + ")].status").value("SELECTED"));
     }
 
     @Test

@@ -10,6 +10,7 @@ import com.call91.call.repository.CallPolicyRepository;
 import com.call91.call.repository.HospitalCallRepository;
 import com.call91.dispatch.domain.Dispatch;
 import com.call91.dispatch.domain.DispatchCallMode;
+import com.call91.dispatch.domain.DispatchStatus;
 import com.call91.global.error.BusinessException;
 import com.call91.global.error.ErrorCode;
 import com.call91.hospital.repository.HospitalRepository;
@@ -45,6 +46,8 @@ public class HospitalDashboardService {
     // 화면에서 답할 수 있는 상태: 연락이 갔고 아직 결론이 나지 않음
     private static final Set<HospitalCallStatus> ANSWERABLE = EnumSet.of(DIALING, CONFIRMING, DOCTOR_CHECKING);
 
+    private static final Set<DispatchStatus> ENDED_DISPATCH = EnumSet.of(DispatchStatus.CLOSED, DispatchStatus.CANCELLED);
+
     // 위급한 순: KTAS 낮은 순 → 먼저 온 요청
     private static final Comparator<HospitalCall> URGENT_FIRST = Comparator
             .comparing((HospitalCall c) -> c.getDispatch().getKtasLevel(), Comparator.nullsLast(Comparator.naturalOrder()))
@@ -77,6 +80,8 @@ public class HospitalDashboardService {
             throw new BusinessException(ErrorCode.HOSPITAL_NOT_FOUND);
         }
         return hospitalCallRepository.findByHospitalIdAndStatusIn(hospitalId, active ? ACTIVE : CONTACTED).stream()
+                // 출동이 끝나도 선택된 호출은 SELECTED로 남는다. 진행 중 목록에서는 끝난·취소된 출동을 뺀다
+                .filter(c -> !active || !ENDED_DISPATCH.contains(c.getDispatch().getStatus()))
                 .sorted(URGENT_FIRST)
                 .map(this::toResponse)
                 .toList();
