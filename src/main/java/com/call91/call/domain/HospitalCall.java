@@ -70,6 +70,10 @@ public class HospitalCall extends BaseTimeEntity {
     @Column(name = "spoken_script", columnDefinition = "TEXT")
     private String spokenScript;
 
+    // 병원·담당의 결정 링크 토큰 (추측 불가). 호출을 만들 때 정해져 바뀌지 않는다
+    @Column(name = "decision_token", nullable = false, updatable = false, columnDefinition = "TEXT")
+    private String decisionToken = java.util.UUID.randomUUID().toString();
+
     @Column(name = "conveyed_info", columnDefinition = "TEXT")
     private String conveyedInfo;
 
@@ -215,6 +219,10 @@ public class HospitalCall extends BaseTimeEntity {
 
     public String getAcceptor() {
         return acceptor;
+    }
+
+    public String getDecisionToken() {
+        return decisionToken;
     }
 
     public String getSpokenScript() {

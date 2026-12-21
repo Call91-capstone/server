@@ -61,6 +61,7 @@ public class CallService {
     private final ObjectMapper objectMapper;
     private final DispatchService dispatchService;
     private final DispatchLocationRepository dispatchLocationRepository;
+    private final DoctorLinks doctorLinks;
 
     // 아직 끝나지 않은 호출 (취소 대상)
     private static final Set<HospitalCallStatus> OPEN_STATUSES = EnumSet.of(
@@ -75,7 +76,8 @@ public class CallService {
                       AiClient aiClient,
                       ObjectMapper objectMapper,
                       DispatchService dispatchService,
-                      DispatchLocationRepository dispatchLocationRepository) {
+                      DispatchLocationRepository dispatchLocationRepository,
+                      DoctorLinks doctorLinks) {
         this.dispatchRepository = dispatchRepository;
         this.hospitalCallRepository = hospitalCallRepository;
         this.patientRecordRepository = patientRecordRepository;
@@ -85,6 +87,7 @@ public class CallService {
         this.objectMapper = objectMapper;
         this.dispatchService = dispatchService;
         this.dispatchLocationRepository = dispatchLocationRepository;
+        this.doctorLinks = doctorLinks;
     }
 
     /**
@@ -203,7 +206,8 @@ public class CallService {
                 hospitalCall.getId(),
                 hospitalCall.getHospital().getPhone(),
                 script,
-                etaAtCallTime(hospitalCall)
+                etaAtCallTime(hospitalCall),
+                doctorLinks.url(hospitalCall)
         );
     }
 

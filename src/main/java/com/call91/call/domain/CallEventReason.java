@@ -10,6 +10,7 @@ public enum CallEventReason {
     HOSPITAL_SELECTED("병원 선택"),
     AI_CALL_FAILED("AI 발신 요청 실패"),
     HOSPITAL_SCREEN("병원 화면 응답"),
+    DOCTOR_LINK("담당의 링크 결정"),
     USER_CANCEL("사용자 취소");
 
     private final String description;

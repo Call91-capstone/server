@@ -36,6 +36,10 @@ ai:
   server:
     base-url: http://localhost:8000
 
+app:
+  # 병원 문자·담당의 링크가 여는 앱 웹 주소 (TOSS 30절). 시연 때는 폰에서 열리는 공개 주소로 바꾼다
+  web-base-url: ${APP_WEB_BASE_URL:http://localhost:8081}
+
 server:
   port: 8080
   error:

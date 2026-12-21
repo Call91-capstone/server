@@ -33,6 +33,8 @@ public enum ErrorCode {
     INVALID_CALL_STATUS_TRANSITION(HttpStatus.BAD_REQUEST, "HC003", "허용되지 않은 호출 상태 전이입니다."),
     ONLY_ACCEPTED_CAN_BE_SELECTED(HttpStatus.BAD_REQUEST, "HC004", "수락 상태의 병원만 선택할 수 있습니다."),
     NO_HOSPITAL_SELECTED(HttpStatus.BAD_REQUEST, "HC005", "선택된 병원이 없습니다."),
+    CALL_ALREADY_DECIDED(HttpStatus.CONFLICT, "HC006", "이미 결정된 요청이에요."),
+    DECISION_LINK_NOT_FOUND(HttpStatus.NOT_FOUND, "HC007", "없거나 만료된 링크예요."),
 
     // Record
     ARRIVAL_ALREADY_RECORDED(HttpStatus.CONFLICT, "R001", "이미 도착 기록이 있습니다."),

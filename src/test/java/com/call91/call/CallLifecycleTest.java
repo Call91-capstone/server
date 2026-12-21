@@ -257,6 +257,7 @@ class CallLifecycleTest extends IntegrationTestBase {
             var body = objectMapper.readTree(request.getBody().readUtf8());
             var script = body.get("script");
             assertThat(body.get("etaMin").asInt()).as("계획 때 값(15분)이 아니라 최신 GPS 위치에서 다시 계산 (약 5.6km, 60km/h)").isEqualTo(6);
+            assertThat(body.get("decisionUrl").asText()).as("병원 결정 링크 (KAT_SMS=1이면 AI가 문자로 보냄)").contains("/doctor?t=");
             assertThat(script.get("age").asInt()).as("대원 확정 값이 AI 값을 덮어씀").isEqualTo(72);
             assertThat(script.get("cprMinutes").asInt()).isEqualTo(5);
             assertThat(script.get("extra").get("witnessed").asBoolean()).isTrue();
@@ -762,5 +763,74 @@ class CallLifecycleTest extends IntegrationTestBase {
                         .contentType(MediaType.APPLICATION_JSON).content(arrival))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("R001"));
+    }
+
+    private void linkDecision(String token, String decision, String name, int expectedStatus) throws Exception {
+        mockMvc.perform(post("/api/links/" + token + "/decision")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("decision", decision, "name", name))))
+                .andExpect(status().is(expectedStatus));
+    }
+
+    @Test
+    @DisplayName("담당의 링크: 의사 확인 중 요청을 링크로 보고 수용 결정, 기록은 DOCTOR_LINK, 두 번째는 409, 늦은 AI 콜백 무시")
+    void doctorLink_viewAndDecide() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        HospitalCall call = aiDialingCall(dispatch, 1);
+        String token = call.getDecisionToken();
+        hospitalRespond(1, call.getId(), "DOCTOR_CHECKING", "응급실 최간호", 200);
+
+        mockMvc.perform(get("/api/hospitals/1/requests"))
+                .andExpect(jsonPath("$[0].doctorChecked").value(true))
+                .andExpect(jsonPath("$[0].doctorLink").value(org.hamcrest.Matchers.endsWith("/doctor?t=" + token)))
+                .andExpect(jsonPath("$[0].arrivalMismatch").doesNotExist());
+        mockMvc.perform(get("/api/links/" + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.request.callId").value(call.getId()))
+                .andExpect(jsonPath("$.requestedBy").value("응급실 최간호"))
+                .andExpect(jsonPath("$.requestedAt").isNotEmpty())
+                .andExpect(jsonPath("$.expiresAt").isNotEmpty())
+                .andExpect(jsonPath("$.decided").doesNotExist());
+
+        linkDecision(token, "ACCEPTED", "", 400);
+        linkDecision(token, "ACCEPTED", "심장내과 김교수", 200);
+        assertThat(call.getStatus()).isEqualTo(HospitalCallStatus.ACCEPTED);
+        assertThat(call.getAcceptor()).isEqualTo("심장내과 김교수");
+        assertThat(callEventRepository.findByHospitalCallIdOrderByOccurredAtAsc(call.getId()))
+                .extracting(com.call91.call.domain.CallEvent::getReason)
+                .contains(com.call91.call.domain.CallEventReason.DOCTOR_LINK);
+
+        callback(call.getId(), "NO_ANSWER");
+        assertThat(call.getStatus()).isEqualTo(HospitalCallStatus.ACCEPTED);
+
+        mockMvc.perform(get("/api/links/" + token))
+                .andExpect(jsonPath("$.decided.decision").value("ACCEPTED"))
+                .andExpect(jsonPath("$.decided.name").value("심장내과 김교수"))
+                .andExpect(jsonPath("$.requestedBy").doesNotExist());
+        mockMvc.perform(get("/api/links/없는-토큰")).andExpect(status().isNotFound());
+
+        // 병원 화면이 다시 수락을 눌러도 담당의 이름은 남는다
+        hospitalRespond(1, call.getId(), "ACCEPTED", "응급실 최간호", 200);
+        assertThat(call.getAcceptor()).isEqualTo("심장내과 김교수");
+
+        // 출동이 끝나면 링크는 닫힌다
+        dispatch.close();
+        entityManager.flush();
+        mockMvc.perform(get("/api/links/" + token)).andExpect(status().isNotFound());
+        dispatch.startCalling(DispatchCallMode.AI);
+        entityManager.flush();
+
+        linkDecision(token, "REJECTED", "심장내과 김교수", 409);
+    }
+
+    @Test
+    @DisplayName("담당의 링크: 결정 없이 끝난(무응답) 요청은 만료로 404")
+    void doctorLink_expiredIs404() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        HospitalCall call = aiDialingCall(dispatch, 1);
+        callback(call.getId(), "NO_ANSWER");
+
+        mockMvc.perform(get("/api/links/" + call.getDecisionToken())).andExpect(status().isNotFound());
+        linkDecision(call.getDecisionToken(), "ACCEPTED", "심장내과 김교수", 404);
     }
 }

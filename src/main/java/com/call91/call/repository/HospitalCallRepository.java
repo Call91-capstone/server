@@ -25,5 +25,8 @@ public interface HospitalCallRepository extends JpaRepository<HospitalCall, Long
     @EntityGraph(attributePaths = {"hospital", "dispatch", "dispatch.team", "dispatch.paramedic"})
     List<HospitalCall> findByHospitalIdAndStatusIn(Long hospitalId, java.util.Collection<HospitalCallStatus> statuses);
 
+    @EntityGraph(attributePaths = {"hospital", "dispatch", "dispatch.team", "dispatch.paramedic"})
+    Optional<HospitalCall> findByDecisionToken(String decisionToken);
+
     long countByDispatchIdAndStatusIn(Long dispatchId, java.util.Collection<HospitalCallStatus> statuses);
 }

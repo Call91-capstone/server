@@ -70,9 +70,10 @@ public class InternalController {
                     "AI 콜백 결과는 ACCEPTED, REJECTED, DOCTOR_CHECKING, CONFIRMING, NO_ANSWER만 허용됩니다: " + toStatus);
         }
 
-        // 병원이 대시보드 화면에서 이미 답한 호출: AI 통화는 끊었으므로 그 뒤 콜백은 화면 응답을 덮지 않는다
-        if (callEventRepository.existsByHospitalCallIdAndReason(call.getId(), CallEventReason.HOSPITAL_SCREEN)) {
-            log.warn("AI callback ignored after hospital screen response: callId={}, status={}, result={}",
+        // 병원이 대시보드 화면이나 담당의 링크로 이미 답한 호출: AI 통화는 끊었으므로 그 뒤 콜백은 그 응답을 덮지 않는다
+        if (callEventRepository.existsByHospitalCallIdAndReasonIn(call.getId(),
+                EnumSet.of(CallEventReason.HOSPITAL_SCREEN, CallEventReason.DOCTOR_LINK))) {
+            log.warn("AI callback ignored after hospital screen/link response: callId={}, status={}, result={}",
                     call.getId(), call.getStatus(), toStatus);
             return;
         }

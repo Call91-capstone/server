@@ -31,7 +31,10 @@ public record HospitalRequestResponse(
         LocalDateTime respondedAt,  // 이 병원이 응답(수락 등)한 시각
         LocalDateTime arrivalAt,    // SELECTED일 때만: 최근 GPS 기록 시각 + 남은 시간. 위치가 없으면 null
         Double remainingKm,         // SELECTED일 때만: 최근 GPS 기준 남은 거리
-        boolean arrivalRecorded     // 도착 기록을 이미 남겼는지 (출동당 한 번)
+        boolean arrivalRecorded,    // 도착 기록을 이미 남겼는지 (출동당 한 번)
+        boolean doctorChecked,      // 한 번이라도 의사 확인 중(DOCTOR_CHECKING)을 거쳤는지
+        Boolean arrivalMismatch,    // 도착 기록의 불일치 여부. 기록이 없으면 null
+        String doctorLink           // 담당의 링크. 아직 답할 수 있는 요청(발신·확인 중·의사 확인)만, 아니면 null
 ) {
     public record Policy(CallMode mode, Integer initial, Integer intervalSec, Integer step) {
         public static Policy from(CallPolicy p) {
