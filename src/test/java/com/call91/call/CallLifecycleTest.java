@@ -67,6 +67,7 @@ class CallLifecycleTest extends IntegrationTestBase {
     @Autowired private com.call91.dispatch.repository.DispatchLocationRepository dispatchLocationRepository;
     @Autowired private EntityManager entityManager;
     @Autowired private com.call91.call.service.CallService callService;
+    @Autowired private com.call91.call.repository.CallEventRepository callEventRepository;
 
     private Dispatch callingDispatch() throws Exception {
         String body = mockMvc.perform(post("/api/dispatches")
@@ -599,5 +600,117 @@ class CallLifecycleTest extends IntegrationTestBase {
         callStateMachine.transition(call, HospitalCallStatus.NO_ANSWER, com.call91.call.domain.CallEventReason.TIMEOUT);
 
         assertThatThrownBy(entityManager::flush).isInstanceOf(jakarta.persistence.OptimisticLockException.class);
+    }
+
+    private void hospitalRespond(long hospitalId, Long callId, String result, String acceptor, int expectedStatus) throws Exception {
+        java.util.Map<String, Object> body = new java.util.HashMap<>(Map.of("result", result));
+        if (acceptor != null) body.put("acceptor", acceptor);
+        mockMvc.perform(post("/api/hospitals/" + hospitalId + "/calls/" + callId + "/response")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().is(expectedStatus));
+    }
+
+    @Test
+    @DisplayName("병원 요청 목록: 위급한 순(KTAS → 요청 시각), 동시 요청 수·정책·대본, 대기(QUEUED)는 안 보임")
+    void hospitalRequests_urgentFirst() throws Exception {
+        Dispatch ktas3 = callingDispatch();
+        ktas3.confirmPatientInfo(3, com.call91.dispatch.domain.EmergencyCategory.OTHER);
+        HospitalCall older = aiDialingCall(ktas3, 1);
+        older.updateCallResult(null, null, null, "119 구급대 응급환자 수용 문의입니다.");
+        aiDialingCall(ktas3, 2);
+
+        Dispatch ktas1 = callingDispatch();
+        ktas1.confirmPatientInfo(1, com.call91.dispatch.domain.EmergencyCategory.CARDIAC_ARREST);
+        HospitalCall urgent = aiDialingCall(ktas1, 1);
+
+        Dispatch queuedOnly = callingDispatch();
+        hospitalCallRepository.save(new HospitalCall(queuedOnly, hospitalRepository.findById(1L).get(), 1, 5.0, 15, null));
+        entityManager.flush();
+
+        mockMvc.perform(get("/api/hospitals/1/requests"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].callId").value(urgent.getId()))
+                .andExpect(jsonPath("$[0].ktasLevel").value(1))
+                .andExpect(jsonPath("$[1].callId").value(older.getId()))
+                .andExpect(jsonPath("$[1].parallelCount").value(2))
+                .andExpect(jsonPath("$[1].policy.initial").value(2))
+                .andExpect(jsonPath("$[1].policy.intervalSec").value(90))
+                .andExpect(jsonPath("$[1].spokenScript").value("119 구급대 응급환자 수용 문의입니다."))
+                .andExpect(jsonPath("$[1].teamName").isNotEmpty());
+
+        mockMvc.perform(get("/api/hospitals/999999/requests")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    @DisplayName("병원 화면 수락: 상태·수락자·기록(HOSPITAL_SCREEN), AI 늦은 콜백은 무시, AI 통화는 커밋 뒤 취소")
+    void hospitalScreenAccept_cancelsAiAfterCommit() throws Exception {
+        rollbackCleanupAndStartNew();
+        Dispatch dispatch = callingDispatch();
+        HospitalCall call = aiDialingCall(dispatch, 1);
+        drainAiRequests();
+        mockAiServer.enqueueCancelSuccess();
+
+        hospitalRespond(1, call.getId(), "ACCEPTED", "응급실 김철수 간호사", 200);
+        assertThat(mockAiServer.takeRequest(1)).as("커밋 전에는 AI 취소를 보내지 않는다").isNull();
+
+        HospitalCall after = hospitalCallRepository.findById(call.getId()).get();
+        assertThat(after.getStatus()).isEqualTo(HospitalCallStatus.ACCEPTED);
+        assertThat(after.getAcceptor()).isEqualTo("응급실 김철수 간호사");
+        assertThat(callEventRepository.findByHospitalCallIdOrderByOccurredAtAsc(call.getId()))
+                .extracting(com.call91.call.domain.CallEvent::getReason)
+                .contains(com.call91.call.domain.CallEventReason.HOSPITAL_SCREEN);
+
+        // 두 번 눌러도 오류 없음, AI가 끊기며 보낸 늦은 콜백은 수락을 뒤집지 않는다
+        hospitalRespond(1, call.getId(), "ACCEPTED", null, 200);
+        callback(call.getId(), "NO_ANSWER");
+        assertThat(hospitalCallRepository.findById(call.getId()).get().getStatus()).isEqualTo(HospitalCallStatus.ACCEPTED);
+
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+        try {
+            RecordedRequest cancel = mockAiServer.takeRequest(5);
+            assertThat(cancel).isNotNull();
+            assertThat(cancel.getPath()).isEqualTo("/call/" + call.getId() + "/cancel");
+            assertThat(mockAiServer.takeRequest(1)).as("취소는 한 번만").isNull();
+        } finally {
+            deleteCommittedDispatch(dispatch.getId());
+        }
+    }
+
+    @Test
+    @DisplayName("병원 화면 응답 거부: 다른 병원 호출은 404, 허용 안 된 결과·끝난 호출·대기 호출은 400")
+    void hospitalScreen_rejectsInvalid() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        HospitalCall call = aiDialingCall(dispatch, 1);
+        HospitalCall queued = hospitalCallRepository.save(
+                new HospitalCall(dispatch, hospitalRepository.findById(2L).get(), 2, 5.0, 15, null));
+
+        hospitalRespond(2, call.getId(), "ACCEPTED", null, 404);
+        hospitalRespond(1, call.getId(), "SELECTED", null, 400);
+        hospitalRespond(2, queued.getId(), "ACCEPTED", null, 400);
+        hospitalRespond(1, call.getId(), "ACCEPTED", null, 200);
+        hospitalRespond(1, call.getId(), "REJECTED", null, 400);
+        hospitalRespond(1, call.getId(), "FOO", null, 400);
+    }
+
+    @Test
+    @DisplayName("병원 화면에서 의사 확인 중을 누른 뒤 AI가 끊기며 보낸 늦은 콜백은 무시하고, 화면 최종 응답은 받는다")
+    void hospitalScreenDoctorChecking_ignoresLateAiCallback() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        HospitalCall call = aiDialingCall(dispatch, 1);
+
+        hospitalRespond(1, call.getId(), "DOCTOR_CHECKING", null, 200);
+        assertThat(call.getStatus()).isEqualTo(HospitalCallStatus.DOCTOR_CHECKING);
+        assertThat(call.getWaitUntil()).isNotNull();
+
+        callback(call.getId(), "NO_ANSWER");
+        assertThat(call.getStatus()).isEqualTo(HospitalCallStatus.DOCTOR_CHECKING);
+
+        hospitalRespond(1, call.getId(), "REJECTED", null, 200);
+        assertThat(call.getStatus()).isEqualTo(HospitalCallStatus.REJECTED);
+        mockMvc.perform(get("/api/hospitals/1/requests")).andExpect(jsonPath("$.length()").value(0));
+        mockMvc.perform(get("/api/hospitals/1/requests?active=false")).andExpect(jsonPath("$[0].status").value("REJECTED"));
     }
 }

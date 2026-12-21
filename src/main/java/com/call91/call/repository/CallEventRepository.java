@@ -7,4 +7,6 @@ import java.util.List;
 
 public interface CallEventRepository extends JpaRepository<CallEvent, Long> {
     List<CallEvent> findByHospitalCallIdOrderByOccurredAtAsc(Long hospitalCallId);
+
+    boolean existsByHospitalCallIdAndReason(Long hospitalCallId, com.call91.call.domain.CallEventReason reason);
 }

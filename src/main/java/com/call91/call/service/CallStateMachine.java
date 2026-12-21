@@ -1,5 +1,7 @@
 package com.call91.call.service;
 
+import com.call91.notification.RealtimePublisher;
+
 import com.call91.call.domain.*;
 import com.call91.call.repository.CallEventRepository;
 import com.call91.call.repository.HospitalCallRepository;
@@ -35,6 +37,7 @@ public class CallStateMachine {
 
     private final HospitalCallRepository hospitalCallRepository;
     private final CallEventRepository callEventRepository;
+    private final RealtimePublisher realtimePublisher;
 
     // 상태 전이 규칙 맵
     private static final Map<HospitalCallStatus, Set<HospitalCallStatus>> ALLOWED_TRANSITIONS = Map.of(
@@ -79,9 +82,19 @@ public class CallStateMachine {
     );
 
     public CallStateMachine(HospitalCallRepository hospitalCallRepository,
-                           CallEventRepository callEventRepository) {
+                           CallEventRepository callEventRepository,
+                           RealtimePublisher realtimePublisher) {
         this.hospitalCallRepository = hospitalCallRepository;
         this.callEventRepository = callEventRepository;
+        this.realtimePublisher = realtimePublisher;
+    }
+
+    // 병원 대시보드에 "이 호출이 바뀌었다"만 알린다. 화면은 받으면 요청 목록을 다시 읽는다 (커밋된 값만 보이게 커밋 뒤에)
+    private void notifyHospital(HospitalCall hospitalCall) {
+        String destination = "/topic/hospitals/" + hospitalCall.getHospital().getId();
+        Map<String, Object> payload = Map.of("callId", hospitalCall.getId(),
+                "dispatchId", hospitalCall.getDispatch().getId(), "status", hospitalCall.getStatus());
+        CallService.runAfterCommit(() -> realtimePublisher.publish(destination, payload));
     }
 
     /**
@@ -126,6 +139,7 @@ public class CallStateMachine {
         // CallEvent 기록 (append-only)
         CallEvent event = new CallEvent(hospitalCall, fromStatus, toStatus, reason);
         callEventRepository.save(event);
+        notifyHospital(hospitalCall);
 
         log.info("Call status transitioned: callId={}, {} -> {}, reason={}",
                 hospitalCall.getId(), fromStatus, toStatus, reason);
@@ -189,6 +203,7 @@ public class CallStateMachine {
                 caller == CallCaller.AI ? CallEventReason.SCHEDULED : CallEventReason.DIRECT_CALL
         );
         callEventRepository.save(event);
+        notifyHospital(hospitalCall);
 
         log.info("Call started dialing: callId={}, caller={}", hospitalCall.getId(), caller);
     }

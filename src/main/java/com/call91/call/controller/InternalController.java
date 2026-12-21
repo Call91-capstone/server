@@ -5,6 +5,7 @@ import com.call91.call.domain.CallCaller;
 import com.call91.call.domain.CallEventReason;
 import com.call91.call.domain.HospitalCall;
 import com.call91.call.domain.HospitalCallStatus;
+import com.call91.call.repository.CallEventRepository;
 import com.call91.call.repository.HospitalCallRepository;
 import com.call91.call.service.CallStateMachine;
 import com.call91.global.error.BusinessException;
@@ -40,11 +41,14 @@ public class InternalController {
 
     private final HospitalCallRepository hospitalCallRepository;
     private final CallStateMachine callStateMachine;
+    private final CallEventRepository callEventRepository;
 
     public InternalController(HospitalCallRepository hospitalCallRepository,
-                             CallStateMachine callStateMachine) {
+                             CallStateMachine callStateMachine,
+                             CallEventRepository callEventRepository) {
         this.hospitalCallRepository = hospitalCallRepository;
         this.callStateMachine = callStateMachine;
+        this.callEventRepository = callEventRepository;
     }
 
     /**
@@ -64,6 +68,13 @@ public class InternalController {
         if (!AI_RESULTS.contains(toStatus)) {
             throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE,
                     "AI 콜백 결과는 ACCEPTED, REJECTED, DOCTOR_CHECKING, CONFIRMING, NO_ANSWER만 허용됩니다: " + toStatus);
+        }
+
+        // 병원이 대시보드 화면에서 이미 답한 호출: AI 통화는 끊었으므로 그 뒤 콜백은 화면 응답을 덮지 않는다
+        if (callEventRepository.existsByHospitalCallIdAndReason(call.getId(), CallEventReason.HOSPITAL_SCREEN)) {
+            log.warn("AI callback ignored after hospital screen response: callId={}, status={}, result={}",
+                    call.getId(), call.getStatus(), toStatus);
+            return;
         }
 
         // 수락 확정 뒤 AI가 수락자 이름·직책을 받아 같은 ACCEPTED를 한 번 더 보낸다. 대원이 이미 선택했어도 수락자는 남긴다

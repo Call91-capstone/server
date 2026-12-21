@@ -1,0 +1,146 @@
+package com.call91.call.service;
+
+import com.call91.ai.AiClient;
+import com.call91.call.domain.CallCaller;
+import com.call91.call.domain.CallEventReason;
+import com.call91.call.domain.HospitalCall;
+import com.call91.call.domain.HospitalCallStatus;
+import com.call91.call.dto.HospitalRequestResponse;
+import com.call91.call.repository.CallPolicyRepository;
+import com.call91.call.repository.HospitalCallRepository;
+import com.call91.dispatch.domain.Dispatch;
+import com.call91.dispatch.domain.DispatchCallMode;
+import com.call91.global.error.BusinessException;
+import com.call91.global.error.ErrorCode;
+import com.call91.hospital.repository.HospitalRepository;
+import com.call91.patient.repository.PatientRecordRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Comparator;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
+
+import static com.call91.call.domain.HospitalCallStatus.*;
+
+/**
+ * 병원(응급실) 대시보드: 이 병원에 온 요청 목록과 화면 응답 (TOSS 26절)
+ */
+@Service
+@Transactional
+public class HospitalDashboardService {
+
+    private static final Logger log = LoggerFactory.getLogger(HospitalDashboardService.class);
+
+    // 진행 중 요청: 병원에 연락이 간 뒤 아직 끝나지 않은 것 (수락·선택 포함)
+    private static final Set<HospitalCallStatus> ACTIVE = EnumSet.of(DIALING, CONFIRMING, DOCTOR_CHECKING, ACCEPTED, SELECTED);
+    // 전체 기록: 병원이 모르는 대기(QUEUED)만 뺀다
+    private static final Set<HospitalCallStatus> CONTACTED = EnumSet.complementOf(EnumSet.of(QUEUED));
+    // 이 환자를 동시에 기다리는 병원
+    private static final Set<HospitalCallStatus> WAITING = EnumSet.of(DIALING, CONFIRMING, DOCTOR_CHECKING, ACCEPTED);
+    private static final Set<HospitalCallStatus> SCREEN_RESULTS = EnumSet.of(ACCEPTED, DOCTOR_CHECKING, REJECTED);
+    // 화면에서 답할 수 있는 상태: 연락이 갔고 아직 결론이 나지 않음
+    private static final Set<HospitalCallStatus> ANSWERABLE = EnumSet.of(DIALING, CONFIRMING, DOCTOR_CHECKING);
+
+    // 위급한 순: KTAS 낮은 순 → 먼저 온 요청
+    private static final Comparator<HospitalCall> URGENT_FIRST = Comparator
+            .comparing((HospitalCall c) -> c.getDispatch().getKtasLevel(), Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparing(HospitalCall::getCalledAt, Comparator.nullsLast(Comparator.naturalOrder()));
+
+    private final HospitalRepository hospitalRepository;
+    private final HospitalCallRepository hospitalCallRepository;
+    private final PatientRecordRepository patientRecordRepository;
+    private final CallPolicyRepository callPolicyRepository;
+    private final CallStateMachine callStateMachine;
+    private final AiClient aiClient;
+
+    public HospitalDashboardService(HospitalRepository hospitalRepository,
+                                    HospitalCallRepository hospitalCallRepository,
+                                    PatientRecordRepository patientRecordRepository,
+                                    CallPolicyRepository callPolicyRepository,
+                                    CallStateMachine callStateMachine,
+                                    AiClient aiClient) {
+        this.hospitalRepository = hospitalRepository;
+        this.hospitalCallRepository = hospitalCallRepository;
+        this.patientRecordRepository = patientRecordRepository;
+        this.callPolicyRepository = callPolicyRepository;
+        this.callStateMachine = callStateMachine;
+        this.aiClient = aiClient;
+    }
+
+    @Transactional(readOnly = true)
+    public List<HospitalRequestResponse> getRequests(Long hospitalId, boolean active) {
+        if (!hospitalRepository.existsById(hospitalId)) {
+            throw new BusinessException(ErrorCode.HOSPITAL_NOT_FOUND);
+        }
+        return hospitalCallRepository.findByHospitalIdAndStatusIn(hospitalId, active ? ACTIVE : CONTACTED).stream()
+                .sorted(URGENT_FIRST)
+                .map(this::toResponse)
+                .toList();
+    }
+
+    /**
+     * 병원이 화면에서 수락·의사 확인 중·거절을 누름. AI 콜백과 같은 상태 전이를 탄다.
+     * AI가 이 병원과 통화 중이면 화면 응답으로 확정하고 AI 통화는 끊는다 (이중 확정 방지)
+     */
+    public void respond(Long hospitalId, Long callId, String result, String acceptor) {
+        HospitalCall call = hospitalCallRepository.findById(callId)
+                .filter(c -> c.getHospital().getId().equals(hospitalId)) // 다른 병원 호출은 없는 것으로 본다
+                .orElseThrow(() -> new BusinessException(ErrorCode.HOSPITAL_CALL_NOT_FOUND));
+
+        HospitalCallStatus toStatus = HospitalCallStatus.valueOf(result);
+        if (!SCREEN_RESULTS.contains(toStatus)) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT_VALUE,
+                    "병원 응답은 ACCEPTED, DOCTOR_CHECKING, REJECTED만 허용됩니다: " + toStatus);
+        }
+
+        // 이미 수락한 병원이 수락자만 다시 보내는 경우 (두 번 눌러도 오류 없이)
+        if (toStatus == ACCEPTED && (call.getStatus() == ACCEPTED || call.getStatus() == SELECTED)) {
+            call.updateCallResult(null, null, acceptor, null);
+            return;
+        }
+        if (!ANSWERABLE.contains(call.getStatus())) {
+            throw new BusinessException(ErrorCode.INVALID_CALL_STATUS_TRANSITION,
+                    "이미 끝났거나 아직 요청하지 않은 호출입니다: " + call.getStatus());
+        }
+
+        callStateMachine.transition(call, toStatus, CallEventReason.HOSPITAL_SCREEN);
+        call.updateCallResult(null, null, acceptor, null);
+
+        // AI 통화 중단은 DB 커밋 뒤에만 보낸다 (롤백되면 AI만 끊기는 것 방지)
+        if (call.getCaller() == CallCaller.AI) {
+            CallService.runAfterCommit(() -> aiClient.cancelCall(callId)
+                    .subscribe(null, e -> log.error("Failed to cancel AI call: callId={}", callId, e)));
+        }
+        log.info("Hospital screen response: hospitalId={}, callId={}, result={}", hospitalId, callId, toStatus);
+    }
+
+    // shortcut: 줄마다 환자·동시 요청 수·정책을 따로 읽는다 (요청 N개면 3N 쿼리). 시연 규모는 충분, 목록이 커지면 IN 쿼리로 묶기
+    private HospitalRequestResponse toResponse(HospitalCall call) {
+        Dispatch dispatch = call.getDispatch();
+        HospitalRequestResponse.Policy policy = dispatch.getCallMode() == DispatchCallMode.AI && dispatch.getKtasLevel() != null
+                ? callPolicyRepository.findByKtasLevel(dispatch.getKtasLevel()).map(HospitalRequestResponse.Policy::from).orElse(null)
+                : null;
+        return new HospitalRequestResponse(
+                call.getId(),
+                dispatch.getId(),
+                call.getStatus(),
+                call.getCaller(),
+                dispatch.getKtasLevel(),
+                dispatch.getEmergencyCategory(),
+                call.getCalledAt(),
+                call.getWaitUntil(),
+                call.getEtaMin(),
+                call.getDistanceKm(),
+                dispatch.getTeam() != null ? dispatch.getTeam().getName() : null,
+                dispatch.getParamedic() != null ? dispatch.getParamedic().getName() : null,
+                patientRecordRepository.findByDispatchId(dispatch.getId()).orElse(null),
+                call.getSpokenScript(),
+                call.getAcceptor(),
+                hospitalCallRepository.countByDispatchIdAndStatusIn(dispatch.getId(), WAITING),
+                policy);
+    }
+}

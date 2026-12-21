@@ -9,6 +9,7 @@ public enum CallEventReason {
     SELECT_OTHER("다른 병원 선택"),
     HOSPITAL_SELECTED("병원 선택"),
     AI_CALL_FAILED("AI 발신 요청 실패"),
+    HOSPITAL_SCREEN("병원 화면 응답"),
     USER_CANCEL("사용자 취소");
 
     private final String description;

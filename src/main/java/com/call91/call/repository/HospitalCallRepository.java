@@ -20,4 +20,10 @@ public interface HospitalCallRepository extends JpaRepository<HospitalCall, Long
     List<HospitalCall> findByDispatchIdOrderBySequenceNoAsc(Long dispatchId);
 
     List<HospitalCall> findByStatus(HospitalCallStatus status);
+
+    // 병원 대시보드: 트랜잭션 안에서 읽지만 줄마다 출동·팀·대원을 따로 부르지 않게 함께 가져온다
+    @EntityGraph(attributePaths = {"hospital", "dispatch", "dispatch.team", "dispatch.paramedic"})
+    List<HospitalCall> findByHospitalIdAndStatusIn(Long hospitalId, java.util.Collection<HospitalCallStatus> statuses);
+
+    long countByDispatchIdAndStatusIn(Long dispatchId, java.util.Collection<HospitalCallStatus> statuses);
 }
