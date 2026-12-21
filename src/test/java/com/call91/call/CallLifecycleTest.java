@@ -724,4 +724,43 @@ class CallLifecycleTest extends IntegrationTestBase {
         mockMvc.perform(get("/api/hospitals/1/requests")).andExpect(jsonPath("$.length()").value(0));
         mockMvc.perform(get("/api/hospitals/1/requests?active=false")).andExpect(jsonPath("$[0].status").value("REJECTED"));
     }
+
+    @Test
+    @DisplayName("수용 확정 뒤: 대시보드에 남은 거리·도착 예정·수락 시각, 도착 기록은 병원이 표시한 불일치를 반영하고 두 번째는 409")
+    void selectedRequest_arrivalFields_andArrivalOnce() throws Exception {
+        Dispatch dispatch = callingDispatch();
+        dispatch.confirmPatientInfo(2, com.call91.dispatch.domain.EmergencyCategory.OTHER);
+        HospitalCall call = aiDialingCall(dispatch, 1);
+        call.accept();
+        call.select();
+        dispatch.selectHospital(call.getHospital());
+        dispatchLocationRepository.save(new com.call91.dispatch.domain.DispatchLocation(dispatch, 35.18, 128.09, 3.2, 600));
+        entityManager.flush();
+
+        mockMvc.perform(get("/api/hospitals/1/requests"))
+                .andExpect(jsonPath("$[0].callId").value(call.getId()))
+                .andExpect(jsonPath("$[0].remainingKm").value(3.2))
+                .andExpect(jsonPath("$[0].arrivalAt").isNotEmpty())
+                .andExpect(jsonPath("$[0].respondedAt").isNotEmpty())
+                .andExpect(jsonPath("$[0].arrivalRecorded").value(false));
+
+        Long staffId = jdbcTemplate.queryForObject("SELECT id FROM hospital_staff WHERE hospital_id = 1 ORDER BY id LIMIT 1", Long.class);
+        String arrival = objectMapper.writeValueAsString(Map.of(
+                "actualKtasLevel", 2, "actualCondition", "{\"bloodPressure\":\"80/50\"}",
+                "mismatch", true, "note", "혈압 90/60 → 80/50 (악화)"));
+        mockMvc.perform(post("/api/dispatches/" + dispatch.getId() + "/arrival")
+                        .header("X-Hospital-Staff-Id", staffId)
+                        .contentType(MediaType.APPLICATION_JSON).content(arrival))
+                .andExpect(status().isOk());
+        assertThat(jdbcTemplate.queryForObject("SELECT mismatch FROM arrival_comparison WHERE dispatch_id = ?",
+                Boolean.class, dispatch.getId())).as("KTAS가 같아도 병원이 표시한 불일치는 남는다").isTrue();
+
+        mockMvc.perform(get("/api/hospitals/1/requests"))
+                .andExpect(jsonPath("$[0].arrivalRecorded").value(true));
+        mockMvc.perform(post("/api/dispatches/" + dispatch.getId() + "/arrival")
+                        .header("X-Hospital-Staff-Id", staffId)
+                        .contentType(MediaType.APPLICATION_JSON).content(arrival))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("R001"));
+    }
 }

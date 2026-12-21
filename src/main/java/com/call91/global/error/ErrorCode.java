@@ -34,6 +34,9 @@ public enum ErrorCode {
     ONLY_ACCEPTED_CAN_BE_SELECTED(HttpStatus.BAD_REQUEST, "HC004", "수락 상태의 병원만 선택할 수 있습니다."),
     NO_HOSPITAL_SELECTED(HttpStatus.BAD_REQUEST, "HC005", "선택된 병원이 없습니다."),
 
+    // Record
+    ARRIVAL_ALREADY_RECORDED(HttpStatus.CONFLICT, "R001", "이미 도착 기록이 있습니다."),
+
     // Call Policy
     CALL_POLICY_NOT_FOUND(HttpStatus.NOT_FOUND, "CP001", "KTAS 호출 정책을 찾을 수 없습니다."),
 

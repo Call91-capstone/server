@@ -27,7 +27,11 @@ public record HospitalRequestResponse(
         String spokenScript,
         String acceptor,
         long parallelCount,         // 이 환자를 지금 기다리는 병원 수 (발신·확인 중·의사 확인·수락)
-        Policy policy               // 대원 직접 전화 모드이거나 KTAS가 없으면 null
+        Policy policy,              // 대원 직접 전화 모드이거나 KTAS가 없으면 null
+        LocalDateTime respondedAt,  // 이 병원이 응답(수락 등)한 시각
+        LocalDateTime arrivalAt,    // SELECTED일 때만: 최근 GPS 기록 시각 + 남은 시간. 위치가 없으면 null
+        Double remainingKm,         // SELECTED일 때만: 최근 GPS 기준 남은 거리
+        boolean arrivalRecorded     // 도착 기록을 이미 남겼는지 (출동당 한 번)
 ) {
     public record Policy(CallMode mode, Integer initial, Integer intervalSec, Integer step) {
         public static Policy from(CallPolicy p) {

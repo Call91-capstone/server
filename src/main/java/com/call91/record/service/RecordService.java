@@ -49,7 +49,7 @@ public class RecordService {
      */
     public ArrivalComparison recordArrival(Long dispatchId, Long staffId,
                                           Integer actualKtasLevel, String actualCondition,
-                                          String note) {
+                                          Boolean requestedMismatch, String note) {
         // Dispatch 조회
         Dispatch dispatch = dispatchRepository.findById(dispatchId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.DISPATCH_NOT_FOUND));
@@ -72,11 +72,16 @@ public class RecordService {
                     "담당자가 선택된 병원 소속이 아닙니다.");
         }
 
-        // 불일치 여부 판단 (전달된 KTAS vs 실제 KTAS)
-        boolean mismatch = false;
+        // 출동당 한 번 (dispatch_id UNIQUE). 동시에 두 번 오는 경우는 UNIQUE가 막는다
+        if (arrivalComparisonRepository.existsByDispatchId(dispatchId)) {
+            throw new BusinessException(ErrorCode.ARRIVAL_ALREADY_RECORDED);
+        }
+
+        // 불일치: 병원이 직접 표시했거나(활력징후 악화 등) 전달된 KTAS와 실제 KTAS가 다를 때
+        boolean mismatch = Boolean.TRUE.equals(requestedMismatch);
         Integer transmittedKtas = dispatch.getKtasLevel();
         if (transmittedKtas != null && actualKtasLevel != null) {
-            mismatch = !transmittedKtas.equals(actualKtasLevel);
+            mismatch = mismatch || !transmittedKtas.equals(actualKtasLevel);
         }
 
         // 도착 기록 생성

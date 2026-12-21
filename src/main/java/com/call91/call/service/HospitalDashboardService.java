@@ -10,6 +10,9 @@ import com.call91.call.repository.CallPolicyRepository;
 import com.call91.call.repository.HospitalCallRepository;
 import com.call91.dispatch.domain.Dispatch;
 import com.call91.dispatch.domain.DispatchCallMode;
+import com.call91.dispatch.domain.DispatchLocation;
+import com.call91.dispatch.repository.DispatchLocationRepository;
+import com.call91.record.repository.ArrivalComparisonRepository;
 import com.call91.dispatch.domain.DispatchStatus;
 import com.call91.global.error.BusinessException;
 import com.call91.global.error.ErrorCode;
@@ -23,6 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import static com.call91.call.domain.HospitalCallStatus.*;
@@ -59,19 +63,25 @@ public class HospitalDashboardService {
     private final CallPolicyRepository callPolicyRepository;
     private final CallStateMachine callStateMachine;
     private final AiClient aiClient;
+    private final DispatchLocationRepository dispatchLocationRepository;
+    private final ArrivalComparisonRepository arrivalComparisonRepository;
 
     public HospitalDashboardService(HospitalRepository hospitalRepository,
                                     HospitalCallRepository hospitalCallRepository,
                                     PatientRecordRepository patientRecordRepository,
                                     CallPolicyRepository callPolicyRepository,
                                     CallStateMachine callStateMachine,
-                                    AiClient aiClient) {
+                                    AiClient aiClient,
+                                    DispatchLocationRepository dispatchLocationRepository,
+                                    ArrivalComparisonRepository arrivalComparisonRepository) {
         this.hospitalRepository = hospitalRepository;
         this.hospitalCallRepository = hospitalCallRepository;
         this.patientRecordRepository = patientRecordRepository;
         this.callPolicyRepository = callPolicyRepository;
         this.callStateMachine = callStateMachine;
         this.aiClient = aiClient;
+        this.dispatchLocationRepository = dispatchLocationRepository;
+        this.arrivalComparisonRepository = arrivalComparisonRepository;
     }
 
     @Transactional(readOnly = true)
@@ -123,12 +133,16 @@ public class HospitalDashboardService {
         log.info("Hospital screen response: hospitalId={}, callId={}, result={}", hospitalId, callId, toStatus);
     }
 
-    // shortcut: 줄마다 환자·동시 요청 수·정책을 따로 읽는다 (요청 N개면 3N 쿼리). 시연 규모는 충분, 목록이 커지면 IN 쿼리로 묶기
+    // shortcut: 줄마다 환자·동시 요청 수·정책·위치·도착 기록을 따로 읽는다 (요청 N개면 최대 5N 쿼리). 시연 규모는 충분, 목록이 커지면 IN 쿼리로 묶기
     private HospitalRequestResponse toResponse(HospitalCall call) {
         Dispatch dispatch = call.getDispatch();
         HospitalRequestResponse.Policy policy = dispatch.getCallMode() == DispatchCallMode.AI && dispatch.getKtasLevel() != null
                 ? callPolicyRepository.findByKtasLevel(dispatch.getKtasLevel()).map(HospitalRequestResponse.Policy::from).orElse(null)
                 : null;
+        // 남은 거리·시간은 선택된 병원 기준으로 계산돼 있으므로 이 병원이 선택됐을 때만 쓴다
+        Optional<DispatchLocation> location = call.getStatus() == SELECTED
+                ? dispatchLocationRepository.findTopByDispatchIdOrderByRecordedAtDesc(dispatch.getId())
+                : Optional.empty();
         return new HospitalRequestResponse(
                 call.getId(),
                 dispatch.getId(),
@@ -146,6 +160,10 @@ public class HospitalDashboardService {
                 call.getSpokenScript(),
                 call.getAcceptor(),
                 hospitalCallRepository.countByDispatchIdAndStatusIn(dispatch.getId(), WAITING),
-                policy);
+                policy,
+                call.getRespondedAt(),
+                location.map(l -> l.getEtaSec() == null ? null : l.getRecordedAt().plusSeconds(l.getEtaSec())).orElse(null),
+                location.map(DispatchLocation::getRemainingKm).orElse(null),
+                arrivalComparisonRepository.existsByDispatchId(dispatch.getId()));
     }
 }

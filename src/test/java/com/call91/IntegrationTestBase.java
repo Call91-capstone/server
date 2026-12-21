@@ -89,6 +89,7 @@ public abstract class IntegrationTestBase {
             patientRecordRepository.deleteAll();
         }
         // 출동을 참조하는 표 (활력징후·위치)를 먼저 지운다
+        jdbcTemplateForCleanup.update("DELETE FROM arrival_comparison");
         jdbcTemplateForCleanup.update("DELETE FROM vital_sign_log");
         jdbcTemplateForCleanup.update("DELETE FROM dispatch_location");
         if (dispatchRepository != null) {

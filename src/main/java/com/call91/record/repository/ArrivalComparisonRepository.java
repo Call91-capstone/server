@@ -9,6 +9,8 @@ import java.util.Optional;
 public interface ArrivalComparisonRepository extends JpaRepository<ArrivalComparison, Long> {
     Optional<ArrivalComparison> findByDispatchId(Long dispatchId);
 
+    boolean existsByDispatchId(Long dispatchId);
+
     List<ArrivalComparison> findByHospitalId(Long hospitalId);
 
     List<ArrivalComparison> findByMismatchTrue();
