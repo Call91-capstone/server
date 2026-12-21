@@ -1,0 +1,62 @@
+spring:
+  application:
+    name: Call91
+
+  datasource:
+    url: jdbc:postgresql://localhost:5432/call91
+    username: call91
+    password: call91dev
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: none
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+    open-in-view: false
+
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    # 이력 테이블 없이 V1·V2가 손으로 적용된 기존 DB는 V3부터 실행. 빈 DB는 V1부터 실행된다
+    baseline-version: 2
+    locations: classpath:db/migration
+    clean-disabled: false
+
+  # 녹음 파일 업로드 (/voice multipart). 기본 1MB는 수십 초 WAV에 부족하다. AiClientConfig maxInMemorySize(10MB)와 맞춤
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 10MB
+
+ai:
+  server:
+    base-url: http://localhost:8000
+
+app:
+  # 병원 문자·담당의 링크가 여는 앱 웹 주소 (TOSS 30절). 시연 때는 폰에서 열리는 공개 주소로 바꾼다
+  web-base-url: ${APP_WEB_BASE_URL:http://localhost:8081}
+
+server:
+  port: 8080
+  error:
+    include-message: always
+    include-binding-errors: always
+
+logging:
+  level:
+    com.call91: DEBUG
+    org.springframework.web: INFO
+    org.hibernate.SQL: DEBUG
+    org.hibernate.type.descriptor.sql.BasicBinder: TRACE
+
+springdoc:
+  api-docs:
+    path: /api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+    tags-sorter: alpha

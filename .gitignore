@@ -37,3 +37,5 @@ out/
 .vscode/
 
 /docs
+### macOS ###
+.DS_Store
